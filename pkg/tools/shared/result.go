@@ -69,7 +69,7 @@ type ToolResult struct {
 
 	// EphemeralMedia: Media reaches the model in this turn only: the session
 	// history keeps the text, never the media. (seucaranguejo fork)
-	EphemeralMedia bool `json:"-"`
+	EphemeralMedia bool `json:"ephemeral_media,omitempty"`
 
 	// Messages holds the ephemeral session history after execution.
 	// Only populated by SubTurn executions; used by evaluator_optimizer

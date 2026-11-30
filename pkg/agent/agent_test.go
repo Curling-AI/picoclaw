@@ -6843,12 +6843,13 @@ func TestResolveMediaRefs_ToolRoleImageAppendedAsUserMessage(t *testing.T) {
 	}
 }
 
-// A data: image a tool returned this turn moves to the synthetic user message; a historical one stays put.
+// A data: image a tool returned this turn moves to the synthetic user message; a historical one
+// and one the user sent stay put.
 func TestResolveMediaRefs_ToolRoleDataImageAppendedAsUserMessage(t *testing.T) {
-	const historical, current = "data:image/jpeg;base64,b2xk", "data:image/jpeg;base64,bmV3"
+	const historical, attached, current = "data:image/jpeg;base64,b2xk", "data:image/png;base64,dXNlcg==", "data:image/jpeg;base64,bmV3"
 	messages := []providers.Message{
 		toolResultPromptMessage("Screenshot of Notes", "call_old", []string{historical}),
-		{Role: "user", Content: "look again"},
+		{Role: "user", Content: "look again", Media: []string{attached}},
 		toolResultPromptMessage("Screenshot of Notes", "call_new", []string{current}),
 	}
 	result := resolveMediaRefs(messages, media.NewFileMediaStore(), config.DefaultMaxMediaSize, 1)
@@ -6858,6 +6859,9 @@ func TestResolveMediaRefs_ToolRoleDataImageAppendedAsUserMessage(t *testing.T) {
 	}
 	if len(result[0].Media) != 1 || result[0].Media[0] != historical {
 		t.Fatalf("historical tool message media = %v, want it untouched", result[0].Media)
+	}
+	if len(result[1].Media) != 1 || result[1].Media[0] != attached {
+		t.Fatalf("user message media = %v, want it untouched", result[1].Media)
 	}
 	if len(result[2].Media) != 0 {
 		t.Fatalf("current tool message media = %v, want none", result[2].Media)

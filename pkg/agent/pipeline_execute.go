@@ -350,9 +350,10 @@ toolLoop:
 
 					messages = append(messages, toolResultMsg)
 					if !ts.opts.NoHistory {
-						ts.appendHistoryMessage(toolResultMsg)
-						ts.recordPersistedMessage(toolResultMsg)
-						ts.ingestMessage(turnCtx, al, toolResultMsg)
+						persisted := persistableToolMessage(toolResultMsg, hookResult.EphemeralMedia)
+						ts.appendHistoryMessage(persisted)
+						ts.recordPersistedMessage(persisted)
+						ts.ingestMessage(turnCtx, al, persisted)
 					}
 
 					// Surface the tool result as it lands (publishToolResultEvent).
@@ -632,6 +633,8 @@ toolLoop:
 		stepDone(toolResult == nil || toolResult.IsError)
 		// Read before an AfterTool hook can replace the result (repeat guard).
 		outcomeUnknown := toolResult != nil && toolResult.OutcomeUnknown
+		// An AfterTool hook cannot turn ephemeral media into history.
+		ephemeral := toolResult != nil && toolResult.EphemeralMedia
 
 		if ts.hardAbortRequested() {
 			exec.abortedByHardAbort = true
@@ -782,10 +785,7 @@ toolLoop:
 		}
 		messages = append(messages, toolResultMsg)
 		if !ts.opts.NoHistory {
-			persisted := toolResultMsg
-			if toolResult.EphemeralMedia {
-				persisted.Media = nil
-			}
+			persisted := persistableToolMessage(toolResultMsg, ephemeral || toolResult.EphemeralMedia)
 			ts.appendHistoryMessage(persisted)
 			ts.recordPersistedMessage(persisted)
 			ts.ingestMessage(turnCtx, al, persisted)
@@ -1095,4 +1095,20 @@ func (ts *turnState) startStep(tc providers.ToolCall, maxArgsLen int) func(faile
 		return func(bool) {}
 	}
 	return ts.onStep(tools.SubTurnStep{Name: visible[0].Function.Name, Arguments: visible[0].Function.Arguments})
+}
+
+// ephemeralMediaNote replaces, in the session history, the media a tool showed the model only in its turn.
+const ephemeralMediaNote = "[The image from this result was shown only in this turn and is no longer available; " +
+	"call the tool again to see it.]"
+
+// persistableToolMessage is the copy of a tool result the session keeps: without ephemeral media,
+// with a note in its place so a later call (or a context-overflow retry) knows to call the tool again.
+// (seucaranguejo fork)
+func persistableToolMessage(msg providers.Message, ephemeral bool) providers.Message {
+	if !ephemeral || len(msg.Media) == 0 {
+		return msg
+	}
+	msg.Media = nil
+	msg.Content = strings.TrimSpace(msg.Content + "\n" + ephemeralMediaNote)
+	return msg
 }
