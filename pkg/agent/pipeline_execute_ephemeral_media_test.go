@@ -52,18 +52,28 @@ func (h resultHook) AfterTool(
 	return resp, HookDecision{Action: HookActionContinue}, nil
 }
 
-// toolIngests records the tool messages the context manager ingests.
+// toolIngests records the tool messages the context manager ingests and, at that point,
+// the turn's persisted copy of each (persistedMessagesSnapshot, which a retry rebuilds from).
 type toolIngests struct {
 	noopContextManager
-	mu       sync.Mutex
-	messages []providers.Message
+	mu        sync.Mutex
+	messages  []providers.Message
+	persisted []providers.Message
 }
 
-func (m *toolIngests) Ingest(_ context.Context, req *IngestRequest) error {
+func (m *toolIngests) Ingest(ctx context.Context, req *IngestRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if req.Message.Role == "tool" {
-		m.messages = append(m.messages, req.Message)
+	if req.Message.Role != "tool" {
+		return nil
+	}
+	m.messages = append(m.messages, req.Message)
+	if ts := turnStateFromContext(ctx); ts != nil {
+		for _, msg := range ts.persistedMessagesSnapshot() {
+			if msg.Role == "tool" {
+				m.persisted = append(m.persisted, msg)
+			}
+		}
 	}
 	return nil
 }
@@ -124,7 +134,10 @@ func TestEphemeralMediaReachesTheModelButNotTheHistory(t *testing.T) {
 					history = append(history, m)
 				}
 			}
-			for sink, kept := range map[string][]providers.Message{"history": history, "ingest": ingests.messages} {
+			sinks := map[string][]providers.Message{
+				"history": history, "ingest": ingests.messages, "persisted snapshot": ingests.persisted,
+			}
+			for sink, kept := range sinks {
 				if len(kept) != 1 || !strings.Contains(kept[0].Content, "Screenshot of Notes") {
 					t.Fatalf("%s tool messages = %#v, want one with the text", sink, kept)
 				}
