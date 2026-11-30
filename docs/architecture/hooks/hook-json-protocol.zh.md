@@ -365,6 +365,7 @@
 | `result.is_error` | 是否为错误 |
 | `result.async` | 是否异步执行 |
 | `result.media` | 媒体引用列表 |
+| `result.ephemeral_media` | 媒体仅在本轮发给模型，历史只保留文本（为 false 时省略） |
 | `result.artifact_tags` | 本地产物路径标签 |
 | `result.response_handled` | 是否已处理响应 |
 | `duration` | 执行耗时（纳秒） |

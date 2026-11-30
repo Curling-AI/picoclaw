@@ -365,6 +365,7 @@ Triggered after tool execution completes. Can modify the result returned to LLM.
 | `result.is_error` | whether it's an error |
 | `result.async` | whether executed asynchronously |
 | `result.media` | list of media references |
+| `result.ephemeral_media` | media reaches the model in this turn only; history keeps the text (omitted when false) |
 | `result.artifact_tags` | local artifact path tags |
 | `result.response_handled` | whether response has been handled |
 | `duration` | execution time (nanoseconds) |
