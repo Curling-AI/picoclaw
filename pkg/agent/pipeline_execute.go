@@ -782,9 +782,13 @@ toolLoop:
 		}
 		messages = append(messages, toolResultMsg)
 		if !ts.opts.NoHistory {
-			ts.appendHistoryMessage(toolResultMsg)
-			ts.recordPersistedMessage(toolResultMsg)
-			ts.ingestMessage(turnCtx, al, toolResultMsg)
+			persisted := toolResultMsg
+			if toolResult.EphemeralMedia {
+				persisted.Media = nil
+			}
+			ts.appendHistoryMessage(persisted)
+			ts.recordPersistedMessage(persisted)
+			ts.ingestMessage(turnCtx, al, persisted)
 		}
 
 		// Surface the tool result as it lands (publishToolResultEvent). This is

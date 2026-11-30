@@ -119,6 +119,10 @@ func resolveMediaRefs(
 				// attachment reached the model as NOTHING — no image, not even a
 				// path tag. (seucaranguejo fork)
 				localPath = ref
+			case m.Role == "tool" && idx >= currentTurnStart && strings.HasPrefix(ref, dataImageURLPrefix):
+				// The model takes images only in a user message. (seucaranguejo fork)
+				pendingToolImages = append(pendingToolImages, ref)
+				continue
 			default:
 				resolved = append(resolved, ref) // data: URL, http(s), unknown
 				continue

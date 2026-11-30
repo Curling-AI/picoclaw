@@ -6843,6 +6843,30 @@ func TestResolveMediaRefs_ToolRoleImageAppendedAsUserMessage(t *testing.T) {
 	}
 }
 
+// A data: image a tool returned this turn moves to the synthetic user message; a historical one stays put.
+func TestResolveMediaRefs_ToolRoleDataImageAppendedAsUserMessage(t *testing.T) {
+	const historical, current = "data:image/jpeg;base64,b2xk", "data:image/jpeg;base64,bmV3"
+	messages := []providers.Message{
+		toolResultPromptMessage("Screenshot of Notes", "call_old", []string{historical}),
+		{Role: "user", Content: "look again"},
+		toolResultPromptMessage("Screenshot of Notes", "call_new", []string{current}),
+	}
+	result := resolveMediaRefs(messages, media.NewFileMediaStore(), config.DefaultMaxMediaSize, 1)
+
+	if len(result) != 4 {
+		t.Fatalf("expected 3 messages plus the synthetic user message, got %d", len(result))
+	}
+	if len(result[0].Media) != 1 || result[0].Media[0] != historical {
+		t.Fatalf("historical tool message media = %v, want it untouched", result[0].Media)
+	}
+	if len(result[2].Media) != 0 {
+		t.Fatalf("current tool message media = %v, want none", result[2].Media)
+	}
+	if result[3].Role != "user" || len(result[3].Media) != 1 || result[3].Media[0] != current {
+		t.Fatalf("synthetic message = %#v, want a user message with the current image", result[3])
+	}
+}
+
 func TestResolveMediaRefs_HistoricalToolRoleImageDoesNotAppendAsUserMessage(t *testing.T) {
 	store := media.NewFileMediaStore()
 	dir := t.TempDir()

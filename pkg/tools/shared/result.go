@@ -67,6 +67,10 @@ type ToolResult struct {
 	// When non-empty, the agent will publish these as OutboundMediaMessage.
 	Media []string `json:"media,omitempty"`
 
+	// EphemeralMedia: Media reaches the model in this turn only: the session
+	// history keeps the text, never the media. (seucaranguejo fork)
+	EphemeralMedia bool `json:"-"`
+
 	// Messages holds the ephemeral session history after execution.
 	// Only populated by SubTurn executions; used by evaluator_optimizer
 	// to carry stateful worker context across evaluation iterations.
