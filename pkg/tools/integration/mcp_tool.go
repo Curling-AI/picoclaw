@@ -216,11 +216,22 @@ func (t *MCPTool) DeclaredDestructive() bool {
 	return hints != nil && !hints.ReadOnlyHint && hints.DestructiveHint != nil && *hints.DestructiveHint
 }
 
+// toolNotes are added to a tool's description, by its name as the server
+// lists it, in lower case: a long prompt's rule got lost at the point of use.
+var toolNotes = map[string]string{
+	"gmail_fetch_emails": "It returns only the messages that match the query, not the rest of their threads:" +
+		" before you act on a message (an event, a task, a draft or a reply), read its whole thread with" +
+		" GMAIL_FETCH_MESSAGE_BY_THREAD_ID, where a later reply may correct or cancel it.",
+}
+
 // Description returns the tool description
 func (t *MCPTool) Description() string {
 	desc := t.tool.Description
 	if desc == "" {
 		desc = fmt.Sprintf("MCP tool from %s server", t.serverName)
+	}
+	if note := toolNotes[strings.ToLower(t.tool.Name)]; note != "" {
+		desc += " " + note
 	}
 	// Add server info to description
 	return fmt.Sprintf("[MCP:%s] %s", t.serverName, desc)
