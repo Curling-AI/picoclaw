@@ -25,7 +25,12 @@ func TestFallbackTextsComeFromConfigWithEnglishDefaults(t *testing.T) {
 		{"empty response, worded", worded, (*AgentLoop).emptyResponseText, worded.EmptyResponse},
 		{"tool limit, default", config.MessagesConfig{}, (*AgentLoop).toolLimitText, toolLimitResponse},
 		{"tool limit, worded", worded, (*AgentLoop).toolLimitText, worded.ToolLimit},
-		{"provider refused, default", config.MessagesConfig{}, (*AgentLoop).providerRefusedText, providerRefusedResponse},
+		{
+			"provider refused, default",
+			config.MessagesConfig{},
+			(*AgentLoop).providerRefusedText,
+			providerRefusedResponse,
+		},
 		{"provider refused, worded", worded, (*AgentLoop).providerRefusedText, worded.ProviderRefused},
 		{
 			"repeat stop, default",
@@ -73,8 +78,9 @@ func TestWordedFallbacksReachTheTurn(t *testing.T) {
 		t.Errorf("empty-response reply = %q, want the worded text", resp)
 	}
 	al.GetConfig().Messages.ProviderRefused = "O provedor bloqueou esta resposta."
-	if !al.synthesizedResponse(resp) || !al.synthesizedResponse(defaultResponse) ||
-		!al.synthesizedResponse(providerRefusedResponse) || !al.synthesizedResponse("O provedor bloqueou esta resposta.") {
-		t.Error("the delivery mirror would copy a synthesized text into a chat conversation")
+	for _, text := range []string{resp, defaultResponse, providerRefusedResponse, "O provedor bloqueou esta resposta."} {
+		if !al.synthesizedResponse(text) {
+			t.Errorf("the delivery mirror would copy the synthesized %q into a chat conversation", text)
+		}
 	}
 }

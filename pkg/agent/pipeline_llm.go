@@ -20,7 +20,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
-	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // promptCacheKeyForSession names the upstream cache partition of one session.
@@ -106,10 +105,6 @@ func promptCacheScopeForSession(sessionKey string) string {
 // on a long turn, and a turn-wide budget of one ended it on the second
 // (prod, 2026-10-29).
 const maxEmptyResponseRetries = 1
-
-// refusalLogChars is how much of a provider's refusal the log keeps: its
-// category and first sentence, not the links after them.
-const refusalLogChars = 120
 
 // providerRefused says the provider's safety layer stopped the call: a refusal
 // in place of the answer (OpenAI ends it with "stop", Vercel ends Anthropic's
@@ -1207,9 +1202,10 @@ func (p *Pipeline) CallLLM(
 		// given again on the same context: no retry. A bare content filter after
 		// thinking passed on the retry in prod (2026-10-29), so it keeps its one
 		// retry. Either way no reasoning is salvaged, and a turn that ends here
-		// ends on the refusal notice. The refusal is the provider's text, not
-		// the person's. (seucaranguejo fork)
-		exec.providerRefused = responseContent == "" && providerRefused(exec.response)
+		// ends on the refusal notice, after the text if part of the answer came.
+		// The log leaves the refusal's text out: a model's refusal can repeat
+		// the request. (seucaranguejo fork)
+		exec.providerRefused = providerRefused(exec.response)
 		if exec.providerRefused {
 			logger.WarnCF("agent", "Provider's safety layer stopped the call",
 				map[string]any{
@@ -1218,7 +1214,8 @@ func (p *Pipeline) CallLLM(
 					"model":             exec.llmModelName,
 					"resolved_provider": exec.response.ResolvedProvider,
 					"finish_reason":     exec.response.FinishReason,
-					"refusal":           utils.Truncate(exec.response.Refusal, refusalLogChars),
+					"refusal_chars":     len(exec.response.Refusal),
+					"content_chars":     len(responseContent),
 					"request_id":        exec.response.ProviderRequestID,
 					"upstream_id":       exec.response.UpstreamID,
 				})
@@ -1230,9 +1227,12 @@ func (p *Pipeline) CallLLM(
 		// call once before giving up — the glitch is rarely deterministic.
 		// Never retry after streaming already delivered visible text (same
 		// rule as the stream-error fallback): the user saw output, and a
-		// retry would produce a duplicated answer.
+		// retry would produce a duplicated answer. A filtered call at the
+		// iteration cap is not retried: the loop would end on the tool-limit
+		// notice instead of the refusal's.
 		if responseContent == "" && !exec.gracefulTerminal &&
 			!exec.streamingPublishedContent && exec.response.Refusal == "" &&
+			!(exec.providerRefused && ts.atIterationCap(iteration)) &&
 			exec.emptyResponseRetries < maxEmptyResponseRetries {
 			exec.emptyResponseRetries++
 			cancelConfiguredStreamingLLM(turnCtx, exec)

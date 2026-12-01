@@ -49,9 +49,13 @@ func TestProviderRefusalEndsTheTurnOnTheRefusalNotice(t *testing.T) {
 				models = append(models, body.Model)
 				if tc.streaming {
 					w.Header().Set("Content-Type", "text/event-stream")
-					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"+
-						"data: {\"choices\":[{\"delta\":{\"refusal\":%q},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n",
-						tc.refusal, tc.finish)
+					fmt.Fprintf(
+						w,
+						"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"+
+							"data: {\"choices\":[{\"delta\":{\"refusal\":%q},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n",
+						tc.refusal,
+						tc.finish,
+					)
 					return
 				}
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":"","refusal":%q},"finish_reason":%q}]}`,
@@ -92,7 +96,13 @@ func TestProviderRefusalEndsTheTurnOnTheRefusalNotice(t *testing.T) {
 				want = tc.configured
 			}
 			if len(models) != tc.calls || models[len(models)-1] != "test-model" || response != want {
-				t.Fatalf("models=%v response=%q, want %d call(s) to test-model and %q", models, response, tc.calls, want)
+				t.Fatalf(
+					"models=%v response=%q, want %d call(s) to test-model and %q",
+					models,
+					response,
+					tc.calls,
+					want,
+				)
 			}
 			history := loop.GetRegistry().GetDefaultAgent().Sessions.GetHistory(opts.SessionKey)
 			last := history[len(history)-1]
@@ -130,5 +140,86 @@ func TestProviderRefusedReadsTheRefusalAndBothFilterSpellings(t *testing.T) {
 		if got := providerRefused(tc.resp); got != tc.want {
 			t.Errorf("%+v: got %v", tc.resp, got)
 		}
+	}
+}
+
+// refusalTurn runs one turn against a server that answers every call with
+// body (an SSE stream when streaming) and returns the reply, the number of
+// calls, the session's last message and what the stream finalized.
+func refusalTurn(t *testing.T, streaming bool, body string, maxIterations int) (
+	response string, calls int, last providers.Message, finalized []string,
+) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if streaming {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+	cfg := newConfiguredStreamingTestConfig(t, streaming, streaming, nil)
+	cfg.ModelList[0].Model = "test-model"
+	cfg.ModelList[0].APIBase = server.URL
+	provider, _, err := providers.CreateProvider(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgBus := bus.NewMessageBus()
+	streamer := &recordingStreamer{}
+	if streaming {
+		msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: streamer})
+	}
+	loop := NewAgentLoop(cfg, msgBus, provider)
+	opts := configuredStreamingProcessOptions("grpc")
+	opts.NoHistory = false
+	opts.MaxToolIterations = maxIterations
+	response, err = loop.runAgentLoop(context.Background(), loop.GetRegistry().GetDefaultAgent(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := loop.GetRegistry().GetDefaultAgent().Sessions.GetHistory(opts.SessionKey)
+	return response, calls, history[len(history)-1], streamer.finalized
+}
+
+// A bare content filter on the turn's last permitted iteration has no retry
+// left to take: the turn ends on the refusal notice, not on the tool limit's.
+func TestProviderRefusalAtTheIterationCapEndsOnTheRefusalNotice(t *testing.T) {
+	response, calls, last, _ := refusalTurn(t, false,
+		`{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}`, 1)
+	if calls != 1 || response != providerRefusedResponse {
+		t.Fatalf("calls=%d response=%q, want 1 call and the refusal notice", calls, response)
+	}
+	if last.Fallback != protocoltypes.FallbackProviderRefused || !last.Notice {
+		t.Fatalf("last message = %+v, want the refusal notice", last)
+	}
+}
+
+// A filter that stops the answer partway keeps the part the person got and
+// adds the notice after it, recorded as a notice the model does not read.
+func TestProviderRefusalAfterPartOfTheAnswerKeepsItAndAddsTheNotice(t *testing.T) {
+	const part = "Aqui vai a primeira parte"
+	want := part + "\n\n" + providerRefusedResponse
+	for _, tc := range []struct {
+		name      string
+		streaming bool
+		body      string
+	}{
+		{"stream", true, "data: {\"choices\":[{\"delta\":{\"content\":\"" + part + "\"},\"finish_reason\":null}]}\n\n" +
+			"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content-filter\"}]}\n\ndata: [DONE]\n\n"},
+		{"no stream", false, `{"choices":[{"message":{"content":"` + part + `"},"finish_reason":"content_filter"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, calls, last, finalized := refusalTurn(t, tc.streaming, tc.body, 0)
+			if calls != 1 || response != want {
+				t.Fatalf("calls=%d response=%q, want 1 call and %q", calls, response, want)
+			}
+			if last.Fallback != protocoltypes.FallbackProviderRefused || !last.Notice || last.Content != want {
+				t.Fatalf("last message = %+v, want the part and the notice recorded as a notice", last)
+			}
+			if tc.streaming && (len(finalized) == 0 || finalized[len(finalized)-1] != want) {
+				t.Fatalf("stream finalized %q, want %q", finalized, want)
+			}
+		})
 	}
 }
