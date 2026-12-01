@@ -169,6 +169,23 @@ func TestMCPTool_Description(t *testing.T) {
 	}
 }
 
+// A search for "entrega" missed the reply that canceled an order, and the
+// agent booked the canceled delivery.
+func TestMCPTool_DescriptionTellsToReadTheWholeEmailThread(t *testing.T) {
+	search := NewMCPTool(&MockMCPManager{}, "gmail",
+		&mcp.Tool{Name: "GMAIL_FETCH_EMAILS", Description: "Lists Gmail messages."})
+	got := search.Description()
+	if !strings.Contains(got, "Lists Gmail messages. It returns only the messages that match") ||
+		!strings.Contains(got, "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") {
+		t.Errorf("the Gmail search does not tell to read the whole thread: %s", got)
+	}
+
+	other := NewMCPTool(&MockMCPManager{}, "gmail", &mcp.Tool{Name: "GMAIL_LIST_LABELS", Description: "Lists labels."})
+	if got := other.Description(); got != "[MCP:gmail] Lists labels." {
+		t.Errorf("another tool got a note: %s", got)
+	}
+}
+
 // TestMCPTool_Parameters verifies parameter schema conversion
 func TestMCPTool_Parameters(t *testing.T) {
 	tests := []struct {
