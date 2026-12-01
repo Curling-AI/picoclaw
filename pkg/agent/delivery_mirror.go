@@ -619,7 +619,8 @@ func appendToSession(store session.SessionStore, sessionKey string, msg provider
 // traria o problema de volta.
 func (al *AgentLoop) synthesizedResponse(text string) bool {
 	switch text {
-	case defaultResponse, toolLimitResponse, handledToolResponseSummary, al.emptyResponseText(), al.toolLimitText():
+	case defaultResponse, toolLimitResponse, providerRefusedResponse, handledToolResponseSummary,
+		al.emptyResponseText(), al.toolLimitText(), al.providerRefusedText():
 		return true
 	}
 	return false

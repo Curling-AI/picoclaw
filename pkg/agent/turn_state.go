@@ -208,6 +208,9 @@ type turnExecution struct {
 	// fallbackKind is the protocoltypes.Fallback* kind of a fixed text that
 	// stands in for the reply; the persisted message carries it.
 	fallbackKind string
+	// providerRefused marks a turn whose last answer the provider's safety
+	// layer stopped: it ends on the refusal notice, not the empty one.
+	providerRefused bool
 
 	// Iteration tracking
 	iteration int

@@ -337,9 +337,13 @@ func (al *AgentLoop) runTurn(
 			// adapted from picoclaw#128)
 			if finalContent == "" && providerForTurn(turnCtx, ts.turnID) == nil {
 				exec.finalIsFallback = true
-				if ts.isCronRunMainTurn() {
+				switch {
+				case ts.isCronRunMainTurn():
 					logEmptyAutomationAnswer(ts)
-				} else {
+				case exec.providerRefused:
+					finalContent = al.providerRefusedText()
+					exec.fallbackKind = protocoltypes.FallbackProviderRefused
+				default:
 					finalContent = ts.opts.DefaultResponse
 					exec.fallbackKind = protocoltypes.FallbackEmptyResponse
 				}

@@ -20,6 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // promptCacheKeyForSession names the upstream cache partition of one session.
@@ -105,6 +106,18 @@ func promptCacheScopeForSession(sessionKey string) string {
 // on a long turn, and a turn-wide budget of one ended it on the second
 // (prod, 2026-10-29).
 const maxEmptyResponseRetries = 1
+
+// refusalLogChars is how much of a provider's refusal the log keeps: its
+// category and first sentence, not the links after them.
+const refusalLogChars = 120
+
+// providerRefused says the provider's safety layer stopped the call: a refusal
+// in place of the answer (OpenAI ends it with "stop", Vercel ends Anthropic's
+// with "content-filter"), or a content-filter finish alone. (seucaranguejo fork)
+func providerRefused(resp *providers.LLMResponse) bool {
+	return resp != nil && (resp.Refusal != "" ||
+		resp.FinishReason == "content_filter" || resp.FinishReason == "content-filter")
+}
 
 // largeToolCount is where a turn's tools array is worth a warning: several
 // OpenAI-compatible endpoints refuse more than 128 tools.
@@ -1190,6 +1203,27 @@ func (p *Pipeline) CallLLM(
 			return ControlContinue, nil
 		}
 
+		// The provider's safety layer stopped the call. A refusal in words is
+		// given again on the same context: no retry. A bare content filter after
+		// thinking passed on the retry in prod (2026-10-29), so it keeps its one
+		// retry. Either way no reasoning is salvaged, and a turn that ends here
+		// ends on the refusal notice. The refusal is the provider's text, not
+		// the person's. (seucaranguejo fork)
+		exec.providerRefused = responseContent == "" && providerRefused(exec.response)
+		if exec.providerRefused {
+			logger.WarnCF("agent", "Provider's safety layer stopped the call",
+				map[string]any{
+					"agent_id":          ts.agent.ID,
+					"iteration":         iteration,
+					"model":             exec.llmModelName,
+					"resolved_provider": exec.response.ResolvedProvider,
+					"finish_reason":     exec.response.FinishReason,
+					"refusal":           utils.Truncate(exec.response.Refusal, refusalLogChars),
+					"request_id":        exec.response.ProviderRequestID,
+					"upstream_id":       exec.response.UpstreamID,
+				})
+		}
+
 		// A response with no content AND no tool calls gives the user the
 		// "model returned an empty response" fallback. Observed in prod with
 		// reasoning models (thinking emitted, zero visible text): retry the
@@ -1198,7 +1232,7 @@ func (p *Pipeline) CallLLM(
 		// rule as the stream-error fallback): the user saw output, and a
 		// retry would produce a duplicated answer.
 		if responseContent == "" && !exec.gracefulTerminal &&
-			!exec.streamingPublishedContent &&
+			!exec.streamingPublishedContent && exec.response.Refusal == "" &&
 			exec.emptyResponseRetries < maxEmptyResponseRetries {
 			exec.emptyResponseRetries++
 			cancelConfiguredStreamingLLM(turnCtx, exec)
@@ -1235,10 +1269,9 @@ func (p *Pipeline) CallLLM(
 		// filter: that thinking was cut mid-thought and is no answer. In prod
 		// (2026-10-28) it went out as a 73k-character loop of the same list, after
 		// a 20-minute turn; on 2026-10-29, as half a sentence in English.
-		if responseContent == "" && ts.channel != "pico" {
+		if responseContent == "" && ts.channel != "pico" && !exec.providerRefused {
 			switch {
-			case responseHitOutputCap(exec.response, ts.agent.MaxTokens),
-				exec.response.FinishReason == "content_filter":
+			case responseHitOutputCap(exec.response, ts.agent.MaxTokens):
 				logger.WarnCF(
 					"agent",
 					"LLM was cut off without answering; not using its reasoning as the reply",

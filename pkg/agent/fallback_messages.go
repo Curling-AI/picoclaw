@@ -22,6 +22,10 @@ func (al *AgentLoop) emptyResponseText() string {
 	return cmp.Or(al.messagesConfig().EmptyResponse, defaultResponse)
 }
 
+func (al *AgentLoop) providerRefusedText() string {
+	return cmp.Or(al.messagesConfig().ProviderRefused, providerRefusedResponse)
+}
+
 func (al *AgentLoop) toolLimitText() string {
 	return cmp.Or(al.messagesConfig().ToolLimit, toolLimitResponse)
 }

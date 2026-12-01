@@ -309,6 +309,7 @@ func ParseResponse(body io.Reader) (*LLMResponse, error) {
 		Choices []struct {
 			Message struct {
 				Content          string            `json:"content"`
+				Refusal          string            `json:"refusal"`
 				ReasoningContent string            `json:"reasoning_content"`
 				Reasoning        string            `json:"reasoning"`
 				ReasoningDetails []ReasoningDetail `json:"reasoning_details"`
@@ -396,6 +397,7 @@ func ParseResponse(body io.Reader) (*LLMResponse, error) {
 
 	return &LLMResponse{
 		Content:             choice.Message.Content,
+		Refusal:             choice.Message.Refusal,
 		ReasoningContent:    choice.Message.ReasoningContent,
 		Reasoning:           choice.Message.Reasoning,
 		ReasoningDetails:    choice.Message.ReasoningDetails,

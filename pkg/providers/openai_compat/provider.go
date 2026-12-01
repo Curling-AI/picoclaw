@@ -743,6 +743,7 @@ func parseStreamResponse(
 ) (*LLMResponse, error) {
 	var textContent strings.Builder
 	var reasoningContent strings.Builder
+	var refusal strings.Builder
 	var reasoning strings.Builder
 	var reasoningDetails []ReasoningDetail
 	var finishReason string
@@ -783,6 +784,7 @@ func parseStreamResponse(
 			Choices []struct {
 				Delta struct {
 					Content          string            `json:"content"`
+					Refusal          string            `json:"refusal"`
 					ReasoningContent string            `json:"reasoning_content"`
 					Reasoning        string            `json:"reasoning"`
 					ReasoningDetails []ReasoningDetail `json:"reasoning_details"`
@@ -843,6 +845,7 @@ func parseStreamResponse(
 			resolvedProvider = common.ResolvedProviderFromMetadata(choice.Delta.ProviderMetadata)
 		}
 
+		refusal.WriteString(choice.Delta.Refusal)
 		if choice.Delta.ReasoningContent != "" {
 			reasoningContent.WriteString(choice.Delta.ReasoningContent)
 			if onChunk != nil {
@@ -1067,6 +1070,7 @@ func parseStreamResponse(
 		Usage:               usage,
 		UpstreamID:          upstreamID,
 		ResolvedProvider:    resolvedProvider,
+		Refusal:             refusal.String(),
 	}, nil
 }
 
