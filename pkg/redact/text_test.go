@@ -228,6 +228,36 @@ func TestText_MasksCredentials(t *testing.T) {
 	}
 }
 
+// A login typed through exec reached the pod log in clear text: the exec
+// tool's command is logged through Text.
+func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`agent-browser --session xlogin fill @e26 "hunter 2"`, `agent-browser --session xlogin fill @e26 [REDACTED]`},
+		{`agent-browser fill @e26 hunter2 --session xlogin`, `agent-browser fill @e26 [REDACTED]`},
+		{`agent-browser type @e1 'hunter2' && agent-browser press Enter`, `agent-browser type @e1 [REDACTED] && agent-browser press Enter`},
+		{`agent-browser keyboard type hunter2`, `agent-browser keyboard type [REDACTED]`},
+		{`agent-browser keyboard inserttext "hunter2"`, `agent-browser keyboard inserttext [REDACTED]`},
+		{`agent-browser find label Senha fill hunter2`, `agent-browser find label Senha fill [REDACTED]`},
+		{`agent-browser eval "document.querySelector('#pw').value='hunter2'"`, `agent-browser eval [REDACTED]`},
+		{`agent-browser auth save x --username me --password hunter2`, `agent-browser auth save [REDACTED]`},
+		{`/usr/local/bin/agent-browser-real fill @e2 hunter2`, `/usr/local/bin/agent-browser-real fill @e2 [REDACTED]`},
+	}
+	for _, tt := range tests {
+		if got := Text(tt.in); got != tt.want || strings.Contains(got, "hunter") {
+			t.Errorf("Text(%q)\n got  %q\n want %q", tt.in, got, tt.want)
+		}
+	}
+	for _, in := range []string{
+		`agent-browser open https://x.com/login`,
+		`agent-browser --session xlogin snapshot -i`,
+		`agent-browser click @e3 && agent-browser get text @e4`,
+	} {
+		if got := Text(in); got != in {
+			t.Errorf("Text(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
 func TestText_MasksUploadNames(t *testing.T) {
 	tests := []struct {
 		name string
