@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	"github.com/sipeed/picoclaw/pkg/turnresult"
 )
 
 // A call the provider's safety layer refused in words is refused again on the
@@ -256,5 +257,18 @@ func TestProviderRefusalCutInsideACallWrittenAsTextEndsOnTheNotice(t *testing.T)
 	}
 	if resp != providerRefusedResponse || provider.calls() != 1 {
 		t.Errorf("response = %q after %d call(s), want the refusal notice after 1", resp, provider.calls())
+	}
+}
+
+// An automation's answer is delivered as the run's result: one the filter cut
+// fails the run, and the notice does not go out as part of the result.
+func TestProviderRefusalAfterPartOfAnAutomationAnswerFailsTheRun(t *testing.T) {
+	al, _ := newScriptedLoop(t, providers.LLMResponse{Content: "Resumo de hoje:", FinishReason: "content_filter"})
+	result, err := al.ProcessDirectWithResult(context.Background(), automationRequest(automationRunKey))
+	if err != nil {
+		t.Fatalf("ProcessDirectWithResult: %v", err)
+	}
+	if result.Status != turnresult.Failed || result.Content != "Resumo de hoje:" {
+		t.Fatalf("result = %+v, want a failed run with the part and no notice", result)
 	}
 }

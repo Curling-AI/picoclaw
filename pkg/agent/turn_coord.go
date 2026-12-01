@@ -347,14 +347,19 @@ func (al *AgentLoop) runTurn(
 					finalContent = ts.opts.DefaultResponse
 					exec.fallbackKind = protocoltypes.FallbackEmptyResponse
 				}
-			} else if exec.providerRefused && !ts.isCronRunMainTurn() &&
-				providerForTurn(turnCtx, ts.turnID) == nil {
-				// Stopped after part of the answer: the part stays, the notice
-				// says why it ends there, and like the other notices it is kept
-				// out of what the model reads. (seucaranguejo fork)
-				finalContent += "\n\n" + al.providerRefusedText()
-				exec.finalIsFallback = true
-				exec.fallbackKind = protocoltypes.FallbackProviderRefused
+			} else if exec.providerRefused && providerForTurn(turnCtx, ts.turnID) == nil {
+				if ts.isCronRunMainTurn() {
+					// An automation's answer is delivered as its result: a cut
+					// one fails the run rather than carry the notice.
+					exec.incomplete = true
+				} else {
+					// Stopped after part of the answer: the part stays, the
+					// notice says why it ends there, and like the other notices
+					// it is kept out of what the model reads. (seucaranguejo fork)
+					finalContent += "\n\n" + al.providerRefusedText()
+					exec.finalIsFallback = true
+					exec.fallbackKind = protocoltypes.FallbackProviderRefused
+				}
 			}
 			result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
 			result.incomplete = exec.incomplete || exec.finalIsFallback
