@@ -185,14 +185,19 @@ func TestEmptyFallbackIsKeptAsANoticeTheModelNeverReads(t *testing.T) {
 // fallback as a notice, without what the empty call thought.
 func assertFallbackKeptAsNotice(t *testing.T, history []providers.Message, fallback string) {
 	t.Helper()
+	assertNoticeKept(t, history, fallback, protocoltypes.FallbackEmptyResponse)
+}
+
+func assertNoticeKept(t *testing.T, history []providers.Message, fallback, kind string) {
+	t.Helper()
 	assertRoles(t, history, "user", "assistant")
 	if n := history[1]; !n.Notice || n.Content != fallback || n.ReasoningContent != "" {
 		t.Fatalf("last message = %+v, want the fallback kept as a notice without reasoning", n)
 	}
 	// A reader of the history (the eval harness) tells the notice by its kind,
 	// whatever language the configured text is in.
-	if n := history[1]; n.Fallback != protocoltypes.FallbackEmptyResponse {
-		t.Fatalf("notice fallback kind = %q, want %q", n.Fallback, protocoltypes.FallbackEmptyResponse)
+	if n := history[1]; n.Fallback != kind {
+		t.Fatalf("notice fallback kind = %q, want %q", n.Fallback, kind)
 	}
 }
 
@@ -530,13 +535,14 @@ func TestFilteredReasoningIsRetriedAndNeverSalvaged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProcessDirect: %v", err)
 	}
-	if resp != defaultResponse {
-		t.Errorf("response = %q, want the fallback instead of the cut thinking", resp)
+	// Filtered again on the retry: the person reads that the filter blocked it.
+	if resp != providerRefusedResponse {
+		t.Errorf("response = %q, want the refusal notice instead of the cut thinking", resp)
 	}
 	if got := provider.calls(); got != 1+maxEmptyResponseRetries {
 		t.Errorf("provider calls = %d, want %d", got, 1+maxEmptyResponseRetries)
 	}
-	assertFallbackKeptAsNotice(t, directSessionHistory(t, al), resp)
+	assertNoticeKept(t, directSessionHistory(t, al), resp, protocoltypes.FallbackProviderRefused)
 }
 
 // On a long research turn the filter fired at iteration 6 and again at 11. A
@@ -575,8 +581,8 @@ func TestEmptyResponseRetryIsCappedInARowAfterAToolCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProcessDirect: %v", err)
 	}
-	if resp != defaultResponse {
-		t.Errorf("response = %q, want the fallback", resp)
+	if resp != providerRefusedResponse {
+		t.Errorf("response = %q, want the refusal notice", resp)
 	}
 	if got := provider.calls(); got != 4 {
 		t.Errorf("provider calls = %d, want 4", got)

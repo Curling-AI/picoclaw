@@ -54,6 +54,9 @@ type LLMResponse struct {
 	// [DONE] and no finish_reason, or an error frame. The gateway counts the
 	// attempt as failed, while the text so far reads like a whole answer.
 	StreamInterrupted bool `json:"stream_interrupted,omitempty"`
+	// Refusal is the provider's refusal text, sent in place of the answer
+	// when its safety layer stops the call. (seucaranguejo fork)
+	Refusal string `json:"refusal,omitempty"`
 }
 
 type StreamChunk struct {
@@ -183,6 +186,9 @@ const (
 	FallbackEmptyResponse = "empty_response"
 	FallbackToolLimit     = "tool_limit"
 	FallbackRepeatStop    = "repeat_stop"
+	// FallbackProviderRefused stands in for a call the provider's safety
+	// layer refused.
+	FallbackProviderRefused = "provider_refused"
 )
 
 type Message struct {
@@ -220,7 +226,8 @@ type Message struct {
 	Notice bool `json:"notice,omitempty"`
 
 	// Fallback names the fixed text the runtime wrote in place of the model's
-	// reply (FallbackEmptyResponse, FallbackToolLimit, FallbackRepeatStop), so a
+	// reply (FallbackEmptyResponse, FallbackToolLimit, FallbackRepeatStop,
+	// FallbackProviderRefused), so a
 	// reader tells it apart by kind instead of by its configurable, translated
 	// words. It changes nothing the model reads. (seucaranguejo fork)
 	Fallback string `json:"fallback,omitempty"`

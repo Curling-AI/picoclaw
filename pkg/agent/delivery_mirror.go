@@ -175,6 +175,9 @@ func (al *AgentLoop) mirrorDeliveryFrom(d tools.ExternalDelivery, external bool)
 	if al == nil || origin == "" || text == "" || al.synthesizedResponse(text) {
 		return
 	}
+	// A reply the provider's filter cut ends in the refusal notice: only the
+	// part the model wrote enters the chat's conversation, which the model reads.
+	text = al.withoutRefusalNotice(text)
 	al.mirror.mu.Lock()
 	resolve, kept := al.mirror.resolve, al.mirror.kept
 	al.mirror.mu.Unlock()
@@ -619,10 +622,20 @@ func appendToSession(store session.SessionStore, sessionKey string, msg provider
 // traria o problema de volta.
 func (al *AgentLoop) synthesizedResponse(text string) bool {
 	switch text {
-	case defaultResponse, toolLimitResponse, handledToolResponseSummary, al.emptyResponseText(), al.toolLimitText():
+	case defaultResponse, toolLimitResponse, providerRefusedResponse, handledToolResponseSummary,
+		al.emptyResponseText(), al.toolLimitText(), al.providerRefusedText():
 		return true
 	}
 	return false
+}
+
+// withoutRefusalNotice is text without the refusal notice a turn adds after
+// an answer the provider's filter cut. (seucaranguejo fork)
+func (al *AgentLoop) withoutRefusalNotice(text string) string {
+	for _, notice := range []string{al.providerRefusedText(), providerRefusedResponse} {
+		text = strings.TrimSuffix(text, "\n\n"+notice)
+	}
+	return strings.TrimSpace(text)
 }
 
 // hasConversation restringe o espelho a chats com conversa em curso. Um chat id

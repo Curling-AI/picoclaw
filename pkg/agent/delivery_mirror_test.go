@@ -288,6 +288,20 @@ func TestMirrorDelivery_SkipsSynthesizedResponses(t *testing.T) {
 	}
 }
 
+// A reply the provider's filter cut carries the refusal notice after the part
+// the model wrote: only that part enters the chat, where the model reads it.
+func TestMirrorDelivery_KeepsTheRefusalNoticeOutOfTheChat(t *testing.T) {
+	al, sessions := newMirrorTestLoop(t)
+	const part = "Resumo de hoje: duas reuniões"
+
+	al.PublishResponseIfNeeded(context.Background(), "telegram", "123", mirrorCronSession,
+		part+"\n\n"+providerRefusedResponse)
+
+	if got := lastMessage(t, sessions, mirrorChatSession); got.Content != part {
+		t.Fatalf("last chat message = %q, want only the part the model wrote", got.Content)
+	}
+}
+
 type refusingChannelManager struct{ *recordingChannelManager }
 
 func (refusingChannelManager) SendMessage(context.Context, bus.OutboundMessage) error {

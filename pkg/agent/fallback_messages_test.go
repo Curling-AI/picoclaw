@@ -10,9 +10,10 @@ import (
 
 func TestFallbackTextsComeFromConfigWithEnglishDefaults(t *testing.T) {
 	worded := config.MessagesConfig{
-		EmptyResponse: "Não consegui terminar esta resposta.",
-		ToolLimit:     "Parei no limite de etapas.",
-		RepeatStop:    "Parei: repeti {tool} demais.",
+		EmptyResponse:   "Não consegui terminar esta resposta.",
+		ToolLimit:       "Parei no limite de etapas.",
+		RepeatStop:      "Parei: repeti {tool} demais.",
+		ProviderRefused: "O provedor bloqueou esta resposta.",
 	}
 	tests := []struct {
 		name     string
@@ -24,6 +25,13 @@ func TestFallbackTextsComeFromConfigWithEnglishDefaults(t *testing.T) {
 		{"empty response, worded", worded, (*AgentLoop).emptyResponseText, worded.EmptyResponse},
 		{"tool limit, default", config.MessagesConfig{}, (*AgentLoop).toolLimitText, toolLimitResponse},
 		{"tool limit, worded", worded, (*AgentLoop).toolLimitText, worded.ToolLimit},
+		{
+			"provider refused, default",
+			config.MessagesConfig{},
+			(*AgentLoop).providerRefusedText,
+			providerRefusedResponse,
+		},
+		{"provider refused, worded", worded, (*AgentLoop).providerRefusedText, worded.ProviderRefused},
 		{
 			"repeat stop, default",
 			config.MessagesConfig{},
@@ -69,7 +77,10 @@ func TestWordedFallbacksReachTheTurn(t *testing.T) {
 	if resp != "Não consegui terminar esta resposta." {
 		t.Errorf("empty-response reply = %q, want the worded text", resp)
 	}
-	if !al.synthesizedResponse(resp) || !al.synthesizedResponse(defaultResponse) {
-		t.Error("the delivery mirror would copy a synthesized text into a chat conversation")
+	al.GetConfig().Messages.ProviderRefused = "O provedor bloqueou esta resposta."
+	for _, text := range []string{resp, defaultResponse, providerRefusedResponse, "O provedor bloqueou esta resposta."} {
+		if !al.synthesizedResponse(text) {
+			t.Errorf("the delivery mirror would copy the synthesized %q into a chat conversation", text)
+		}
 	}
 }

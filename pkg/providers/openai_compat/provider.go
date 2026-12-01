@@ -743,6 +743,7 @@ func parseStreamResponse(
 ) (*LLMResponse, error) {
 	var textContent strings.Builder
 	var reasoningContent strings.Builder
+	var refusal strings.Builder
 	var reasoning strings.Builder
 	var reasoningDetails []ReasoningDetail
 	var finishReason string
@@ -783,6 +784,7 @@ func parseStreamResponse(
 			Choices []struct {
 				Delta struct {
 					Content          string            `json:"content"`
+					Refusal          string            `json:"refusal"`
 					ReasoningContent string            `json:"reasoning_content"`
 					Reasoning        string            `json:"reasoning"`
 					ReasoningDetails []ReasoningDetail `json:"reasoning_details"`
@@ -843,6 +845,7 @@ func parseStreamResponse(
 			resolvedProvider = common.ResolvedProviderFromMetadata(choice.Delta.ProviderMetadata)
 		}
 
+		refusal.WriteString(choice.Delta.Refusal)
 		if choice.Delta.ReasoningContent != "" {
 			reasoningContent.WriteString(choice.Delta.ReasoningContent)
 			if onChunk != nil {
@@ -1044,15 +1047,21 @@ func parseStreamResponse(
 	// chunk or broken framing after the fact.
 	if content == "" && len(toolCalls) == 0 &&
 		reasoningContent.Len() == 0 && reasoning.Len() == 0 {
-		logger.WarnCF("provider.openai_compat", "stream produced no content, tool calls or reasoning",
-			map[string]any{
-				"upstream_id":            upstreamID,
-				"resolved_provider":      resolvedProvider,
-				"finish_reason":          finishReason,
-				"finish_reason_reported": finishReasonReported,
-				"completion_tokens":      usageCompletionTokens(usage),
-				"frames":                 frames.String(),
-			})
+		fields := map[string]any{
+			"upstream_id":            upstreamID,
+			"resolved_provider":      resolvedProvider,
+			"finish_reason":          finishReason,
+			"finish_reason_reported": finishReasonReported,
+			"completion_tokens":      usageCompletionTokens(usage),
+		}
+		// A refusal's frames carry its text, which can repeat the request: its
+		// size says enough. (seucaranguejo fork)
+		if refusal.Len() > 0 {
+			fields["refusal_chars"] = refusal.Len()
+		} else {
+			fields["frames"] = frames.String()
+		}
+		logger.WarnCF("provider.openai_compat", "stream produced no content, tool calls or reasoning", fields)
 	}
 
 	return &LLMResponse{
@@ -1067,6 +1076,7 @@ func parseStreamResponse(
 		Usage:               usage,
 		UpstreamID:          upstreamID,
 		ResolvedProvider:    resolvedProvider,
+		Refusal:             refusal.String(),
 	}, nil
 }
 

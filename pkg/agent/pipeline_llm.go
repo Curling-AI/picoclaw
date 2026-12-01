@@ -106,6 +106,14 @@ func promptCacheScopeForSession(sessionKey string) string {
 // (prod, 2026-10-29).
 const maxEmptyResponseRetries = 1
 
+// providerRefused says the provider's safety layer stopped the call: a refusal
+// in place of the answer (OpenAI ends it with "stop", Vercel ends Anthropic's
+// with "content-filter"), or a content-filter finish alone. (seucaranguejo fork)
+func providerRefused(resp *providers.LLMResponse) bool {
+	return resp != nil && (resp.Refusal != "" ||
+		resp.FinishReason == "content_filter" || resp.FinishReason == "content-filter")
+}
+
 // largeToolCount is where a turn's tools array is worth a warning: several
 // OpenAI-compatible endpoints refuse more than 128 tools.
 const largeToolCount = 100
@@ -1123,6 +1131,20 @@ func (p *Pipeline) CallLLM(
 		exec.emptyResponseRetries = maxEmptyResponseRetries
 	}
 
+	// A call the provider's filter stopped asks to run nothing: its tool calls
+	// are dropped, and it goes the no-tool-call way, to the refusal notice.
+	// (seucaranguejo fork)
+	if len(exec.response.ToolCalls) > 0 && providerRefused(exec.response) {
+		logger.WarnCF("agent", "Provider's safety layer stopped a call with tool calls; not running them",
+			map[string]any{
+				"agent_id":      ts.agent.ID,
+				"iteration":     iteration,
+				"tool_calls":    len(exec.response.ToolCalls),
+				"finish_reason": exec.response.FinishReason,
+			})
+		exec.response.ToolCalls = nil
+	}
+
 	// The external caller owns the reply; this turn only records its tool execution.
 	if len(exec.response.ToolCalls) == 0 && providerForTurn(turnCtx, ts.turnID) != nil {
 		cancelConfiguredStreamingLLM(turnCtx, exec)
@@ -1190,15 +1212,41 @@ func (p *Pipeline) CallLLM(
 			return ControlContinue, nil
 		}
 
+		// The provider's safety layer stopped the call. A refusal in words is
+		// given again on the same context: no retry. A bare content filter after
+		// thinking passed on the retry in prod (2026-10-29), so it keeps its one
+		// retry. Either way no reasoning is salvaged, and a turn that ends here
+		// ends on the refusal notice, after the text if part of the answer came.
+		// The log leaves the refusal's text out: a model's refusal can repeat
+		// the request. (seucaranguejo fork)
+		exec.providerRefused = providerRefused(exec.response)
+		if exec.providerRefused {
+			logger.WarnCF("agent", "Provider's safety layer stopped the call",
+				map[string]any{
+					"agent_id":          ts.agent.ID,
+					"iteration":         iteration,
+					"model":             exec.llmModelName,
+					"resolved_provider": exec.response.ResolvedProvider,
+					"finish_reason":     exec.response.FinishReason,
+					"refusal_chars":     len(exec.response.Refusal),
+					"content_chars":     len(responseContent),
+					"request_id":        exec.response.ProviderRequestID,
+					"upstream_id":       exec.response.UpstreamID,
+				})
+		}
+
 		// A response with no content AND no tool calls gives the user the
 		// "model returned an empty response" fallback. Observed in prod with
 		// reasoning models (thinking emitted, zero visible text): retry the
 		// call once before giving up — the glitch is rarely deterministic.
 		// Never retry after streaming already delivered visible text (same
 		// rule as the stream-error fallback): the user saw output, and a
-		// retry would produce a duplicated answer.
+		// retry would produce a duplicated answer. A filtered call at the
+		// iteration cap is not retried: the loop would end on the tool-limit
+		// notice instead of the refusal's.
 		if responseContent == "" && !exec.gracefulTerminal &&
-			!exec.streamingPublishedContent &&
+			!exec.streamingPublishedContent && exec.response.Refusal == "" &&
+			!(exec.providerRefused && ts.atIterationCap(iteration)) &&
 			exec.emptyResponseRetries < maxEmptyResponseRetries {
 			exec.emptyResponseRetries++
 			cancelConfiguredStreamingLLM(turnCtx, exec)
@@ -1235,10 +1283,9 @@ func (p *Pipeline) CallLLM(
 		// filter: that thinking was cut mid-thought and is no answer. In prod
 		// (2026-10-28) it went out as a 73k-character loop of the same list, after
 		// a 20-minute turn; on 2026-10-29, as half a sentence in English.
-		if responseContent == "" && ts.channel != "pico" {
+		if responseContent == "" && ts.channel != "pico" && !exec.providerRefused {
 			switch {
-			case responseHitOutputCap(exec.response, ts.agent.MaxTokens),
-				exec.response.FinishReason == "content_filter":
+			case responseHitOutputCap(exec.response, ts.agent.MaxTokens):
 				logger.WarnCF(
 					"agent",
 					"LLM was cut off without answering; not using its reasoning as the reply",
@@ -1299,8 +1346,10 @@ func (p *Pipeline) CallLLM(
 		if protocoltypes.LooksLikeTruncatedToolCall(responseContent) {
 			// gracefulTerminal = o usuário interrompeu: as tool defs já foram
 			// tiradas da request e o modelo foi mandado encerrar. Insistir numa
-			// chamada aqui seria brigar com a interrupção.
-			if !exec.gracefulTerminal && exec.truncatedToolCallRetries < maxTruncatedToolCallRetries {
+			// chamada aqui seria brigar com a interrupção. A call the provider's
+			// filter cut is not retried either: it ends on the refusal notice.
+			if !exec.gracefulTerminal && !exec.providerRefused &&
+				exec.truncatedToolCallRetries < maxTruncatedToolCallRetries {
 				exec.truncatedToolCallRetries++
 				cancelConfiguredStreamingLLM(turnCtx, exec)
 				// Transient, never persisted: it is a correction about THIS
@@ -1344,8 +1393,10 @@ func (p *Pipeline) CallLLM(
 		// gracefulTerminal is left alone: the user interrupted and the model was
 		// told to wrap up. So are the tool-budget wrap-up, which told the model
 		// to deliver, and the last iteration, where a retry would end the loop
-		// with no content.
-		if !exec.gracefulTerminal && len(exec.providerToolDefs) > 0 && strings.TrimSpace(responseContent) != "" {
+		// with no content. So is a reply the provider's filter cut: it ends on
+		// the refusal notice, and a retry would drop both.
+		if !exec.gracefulTerminal && !exec.providerRefused && len(exec.providerToolDefs) > 0 &&
+			strings.TrimSpace(responseContent) != "" {
 			verdict := p.judgePromise(turnCtx, ts, exec, responseContent)
 			fields := verdict.fields(map[string]any{
 				"agent_id":           ts.agent.ID,
