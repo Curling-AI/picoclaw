@@ -1332,8 +1332,10 @@ func (p *Pipeline) CallLLM(
 		if protocoltypes.LooksLikeTruncatedToolCall(responseContent) {
 			// gracefulTerminal = o usuário interrompeu: as tool defs já foram
 			// tiradas da request e o modelo foi mandado encerrar. Insistir numa
-			// chamada aqui seria brigar com a interrupção.
-			if !exec.gracefulTerminal && exec.truncatedToolCallRetries < maxTruncatedToolCallRetries {
+			// chamada aqui seria brigar com a interrupção. A call the provider's
+			// filter cut is not retried either: it ends on the refusal notice.
+			if !exec.gracefulTerminal && !exec.providerRefused &&
+				exec.truncatedToolCallRetries < maxTruncatedToolCallRetries {
 				exec.truncatedToolCallRetries++
 				cancelConfiguredStreamingLLM(turnCtx, exec)
 				// Transient, never persisted: it is a correction about THIS
@@ -1377,8 +1379,10 @@ func (p *Pipeline) CallLLM(
 		// gracefulTerminal is left alone: the user interrupted and the model was
 		// told to wrap up. So are the tool-budget wrap-up, which told the model
 		// to deliver, and the last iteration, where a retry would end the loop
-		// with no content.
-		if !exec.gracefulTerminal && len(exec.providerToolDefs) > 0 && strings.TrimSpace(responseContent) != "" {
+		// with no content. So is a reply the provider's filter cut: it ends on
+		// the refusal notice, and a retry would drop both.
+		if !exec.gracefulTerminal && !exec.providerRefused && len(exec.providerToolDefs) > 0 &&
+			strings.TrimSpace(responseContent) != "" {
 			verdict := p.judgePromise(turnCtx, ts, exec, responseContent)
 			fields := verdict.fields(map[string]any{
 				"agent_id":           ts.agent.ID,

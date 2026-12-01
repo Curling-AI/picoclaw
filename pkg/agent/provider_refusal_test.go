@@ -223,3 +223,38 @@ func TestProviderRefusalAfterPartOfTheAnswerKeepsItAndAddsTheNotice(t *testing.T
 		})
 	}
 }
+
+// A filtered reply cut right after announcing a step is no promise to retry:
+// the judge would send it back, the retry would drop the part and the notice.
+func TestProviderRefusalIsNotSentBackByThePromiseJudge(t *testing.T) {
+	al, provider := newJudgedLoop(t, []judgeAnswer{judgedYes},
+		providers.LLMResponse{Content: announcedToolCall, FinishReason: "content_filter"},
+		providers.LLMResponse{Content: "outra resposta"},
+	)
+	resp, err := al.ProcessDirect(context.Background(), "resuma esse artigo pra mim", "refusal-promise-session")
+	if err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	if want := announcedToolCall + "\n\n" + providerRefusedResponse; resp != want {
+		t.Errorf("response = %q, want the part and the refusal notice", resp)
+	}
+	if got := provider.calls(); got != 1 || len(provider.judgeCalls()) != 0 {
+		t.Errorf("provider calls = %d, judge calls = %d, want 1 and none", got, len(provider.judgeCalls()))
+	}
+}
+
+// Cut by the filter while writing a call out as text: no retry, and the
+// markup is dropped as it is out of retries, so the turn ends on the notice.
+func TestProviderRefusalCutInsideACallWrittenAsTextEndsOnTheNotice(t *testing.T) {
+	al, provider := newJudgedLoop(t, nil,
+		providers.LLMResponse{Content: truncatedToolCallTail, FinishReason: "content_filter"},
+		providers.LLMResponse{Content: "patch applied"},
+	)
+	resp, err := al.ProcessDirect(context.Background(), "aplica o patch", "refusal-truncated-session")
+	if err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	if resp != providerRefusedResponse || provider.calls() != 1 {
+		t.Errorf("response = %q after %d call(s), want the refusal notice after 1", resp, provider.calls())
+	}
+}
