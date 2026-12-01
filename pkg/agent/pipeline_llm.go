@@ -1100,7 +1100,10 @@ func (p *Pipeline) CallLLM(
 	// way, and the existing loop detector is no help: it counts repeated TOOL
 	// calls, not repetition inside one completion.
 	if !exec.gracefulTerminal && looksDegenerate(exec.response.Content) {
-		if exec.degenerateResponseRetries < maxDegenerateResponseRetries {
+		// A refusal on the last iteration has no retry to take: drop the text
+		// below and end on the refusal notice. (seucaranguejo fork)
+		if exec.degenerateResponseRetries < maxDegenerateResponseRetries &&
+			!(ts.atIterationCap(iteration) && providerRefused(exec.response)) {
 			exec.degenerateResponseRetries++
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			exec.transientTurnMessages = append(exec.transientTurnMessages, providers.Message{
@@ -1195,8 +1198,9 @@ func (p *Pipeline) CallLLM(
 		// attempt as failed. Re-roll the call, like the guards below do after
 		// visible output. Nothing is lost: the fragment never entered history,
 		// and the retry goes out with a fresh request id.
+		// A refusal is not re-rolled, cut or not. (seucaranguejo fork)
 		if exec.response.StreamInterrupted && responseContent != "" && !exec.gracefulTerminal &&
-			!ts.atIterationCap(iteration) &&
+			!ts.atIterationCap(iteration) && !providerRefused(exec.response) &&
 			exec.interruptedStreamRetries < maxInterruptedStreamRetries {
 			exec.interruptedStreamRetries++
 			cancelConfiguredStreamingLLM(turnCtx, exec)
