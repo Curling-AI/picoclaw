@@ -272,3 +272,19 @@ func TestProviderRefusalAfterPartOfAnAutomationAnswerFailsTheRun(t *testing.T) {
 		t.Fatalf("result = %+v, want a failed run with the part and no notice", result)
 	}
 }
+
+// A call the filter stopped after it asked for tools runs none of them: the
+// turn ends on the refusal notice, and the history holds no call or result.
+func TestProviderRefusalWithToolCallsRunsNone(t *testing.T) {
+	refused := readFileCall("call_1")
+	refused.Refusal, refused.FinishReason = "Safeguards flagged this message.", "content-filter"
+	al, provider := newScriptedLoop(t, refused, providers.LLMResponse{Content: "li o arquivo"})
+	resp, err := al.ProcessDirect(context.Background(), "lê o README", "refusal-tools-session")
+	if err != nil {
+		t.Fatalf("ProcessDirect: %v", err)
+	}
+	if resp != providerRefusedResponse || provider.calls() != 1 {
+		t.Fatalf("response = %q after %d call(s), want the refusal notice after 1", resp, provider.calls())
+	}
+	assertNoticeKept(t, directSessionHistory(t, al), resp, protocoltypes.FallbackProviderRefused)
+}

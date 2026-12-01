@@ -1131,6 +1131,20 @@ func (p *Pipeline) CallLLM(
 		exec.emptyResponseRetries = maxEmptyResponseRetries
 	}
 
+	// A call the provider's filter stopped asks to run nothing: its tool calls
+	// are dropped, and it goes the no-tool-call way, to the refusal notice.
+	// (seucaranguejo fork)
+	if len(exec.response.ToolCalls) > 0 && providerRefused(exec.response) {
+		logger.WarnCF("agent", "Provider's safety layer stopped a call with tool calls; not running them",
+			map[string]any{
+				"agent_id":      ts.agent.ID,
+				"iteration":     iteration,
+				"tool_calls":    len(exec.response.ToolCalls),
+				"finish_reason": exec.response.FinishReason,
+			})
+		exec.response.ToolCalls = nil
+	}
+
 	// The external caller owns the reply; this turn only records its tool execution.
 	if len(exec.response.ToolCalls) == 0 && providerForTurn(turnCtx, ts.turnID) != nil {
 		cancelConfiguredStreamingLLM(turnCtx, exec)

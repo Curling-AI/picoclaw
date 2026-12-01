@@ -1047,15 +1047,21 @@ func parseStreamResponse(
 	// chunk or broken framing after the fact.
 	if content == "" && len(toolCalls) == 0 &&
 		reasoningContent.Len() == 0 && reasoning.Len() == 0 {
-		logger.WarnCF("provider.openai_compat", "stream produced no content, tool calls or reasoning",
-			map[string]any{
-				"upstream_id":            upstreamID,
-				"resolved_provider":      resolvedProvider,
-				"finish_reason":          finishReason,
-				"finish_reason_reported": finishReasonReported,
-				"completion_tokens":      usageCompletionTokens(usage),
-				"frames":                 frames.String(),
-			})
+		fields := map[string]any{
+			"upstream_id":            upstreamID,
+			"resolved_provider":      resolvedProvider,
+			"finish_reason":          finishReason,
+			"finish_reason_reported": finishReasonReported,
+			"completion_tokens":      usageCompletionTokens(usage),
+		}
+		// A refusal's frames carry its text, which can repeat the request: its
+		// size says enough. (seucaranguejo fork)
+		if refusal.Len() > 0 {
+			fields["refusal_chars"] = refusal.Len()
+		} else {
+			fields["frames"] = frames.String()
+		}
+		logger.WarnCF("provider.openai_compat", "stream produced no content, tool calls or reasoning", fields)
 	}
 
 	return &LLMResponse{
