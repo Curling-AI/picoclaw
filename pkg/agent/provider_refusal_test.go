@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -222,6 +223,39 @@ func TestProviderRefusalAfterPartOfTheAnswerKeepsItAndAddsTheNotice(t *testing.T
 				t.Fatalf("stream finalized %q, want %q", finalized, want)
 			}
 		})
+	}
+}
+
+// A refusal whose stream was cut before its end is still a refusal: it is not
+// sent again, and the part that came keeps the notice after it.
+func TestProviderRefusalInACutStreamIsNotRetried(t *testing.T) {
+	const part = "Aqui vai a primeira parte"
+	body := "data: {\"choices\":[{\"delta\":{\"content\":\"" + part + "\"},\"finish_reason\":null}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"refusal\":\"I can't help with that.\"},\"finish_reason\":null}]}\n\n"
+	response, calls, last, _ := refusalTurn(t, true, body, 0)
+	if calls != 1 || !strings.HasSuffix(response, providerRefusedResponse) {
+		t.Fatalf("calls=%d response=%q, want 1 call ending on the refusal notice", calls, response)
+	}
+	if last.Fallback != protocoltypes.FallbackProviderRefused {
+		t.Fatalf("last message = %+v, want the refusal notice", last)
+	}
+}
+
+// A filtered reply that loops on one phrase on the turn's last iteration has
+// no retry to take: the text is dropped and the turn ends on the refusal
+// notice, not on the tool limit's.
+func TestProviderRefusalThatDegeneratesAtTheIterationCapEndsOnTheRefusalNotice(t *testing.T) {
+	wall := strings.Repeat("princípios de interação com IA / ", 60)
+	if !looksDegenerate(wall) {
+		t.Fatal("the test text does not look degenerate")
+	}
+	response, calls, last, _ := refusalTurn(t, false,
+		`{"choices":[{"message":{"content":"`+wall+`"},"finish_reason":"content_filter"}]}`, 1)
+	if calls != 1 || response != providerRefusedResponse {
+		t.Fatalf("calls=%d response=%q, want 1 call and the refusal notice", calls, response)
+	}
+	if last.Fallback != protocoltypes.FallbackProviderRefused {
+		t.Fatalf("last message = %+v, want the refusal notice", last)
 	}
 }
 
