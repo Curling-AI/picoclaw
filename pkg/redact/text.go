@@ -53,7 +53,8 @@ var (
 	// not reach the log.
 	agentBrowserTextRe = regexp.MustCompile(
 		`(\bagent-browser\b[^\n|;&]*?\s(?:(?:fill|type)\s+` + shellWord + `|keyboard\s+(?:type|inserttext)|eval|auth\s+` + shellWord +
-			`|find\b[^\n|;&]*?\s(?:fill|type))\s+)(` + commandWord + `(?:[ \t]+` + commandWord + `)*)`)
+			`|find\b[^\n|;&]*?\s(?:fill|type))\s+)(` + commandWord + `(?:[ \t]+` + commandWord + `)*)`,
+	)
 	jwtRe = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
 	// Hulk keys keep their public part (`hulk_<kind>.key_<id>.`), which
 	// identifies the key without exposing it.

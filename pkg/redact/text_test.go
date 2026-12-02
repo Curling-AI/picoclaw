@@ -234,7 +234,10 @@ func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{`agent-browser --session xlogin fill @e26 "hunter 2"`, `agent-browser --session xlogin fill @e26 [REDACTED]`},
 		{`agent-browser fill @e26 hunter2 --session xlogin`, `agent-browser fill @e26 [REDACTED]`},
-		{`agent-browser type @e1 'hunter2' && agent-browser press Enter`, `agent-browser type @e1 [REDACTED] && agent-browser press Enter`},
+		{
+			`agent-browser type @e1 'hunter2' && agent-browser press Enter`,
+			`agent-browser type @e1 [REDACTED] && agent-browser press Enter`,
+		},
 		{`agent-browser keyboard type hunter2`, `agent-browser keyboard type [REDACTED]`},
 		{`agent-browser keyboard inserttext "hunter2"`, `agent-browser keyboard inserttext [REDACTED]`},
 		{`agent-browser find label Senha fill hunter2`, `agent-browser find label Senha fill [REDACTED]`},
