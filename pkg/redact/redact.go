@@ -53,7 +53,9 @@ var loggableArgs = map[string]bool{
 }
 
 // Browser subcommands that carry no typed text. Any other one (fill, type,
-// eval, find ... fill, keyboard, dialog) is logged by subcommand and size.
+// eval, find ... fill, keyboard, dialog) is logged by subcommand and size. An
+// agent-browser command run through exec follows the same list (see
+// maskAgentBrowser).
 var safeBrowserCommands = map[string]bool{
 	"open": true, "goto": true, "navigate": true, "click": true, "dblclick": true,
 	"hover": true, "focus": true, "check": true, "uncheck": true, "select": true,

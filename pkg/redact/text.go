@@ -9,10 +9,6 @@ import (
 // A shell word: bare characters and quoted runs, glued (`admin:'hunter 2'`).
 const shellWord = `(?:[^\s'"]|'[^']*'|"[^"]*")+`
 
-// A shell word that ends at a pipe, `;` or `&` outside quotes: the next
-// command on the line is not part of this one.
-const commandWord = `(?:[^\s'"|;&]|'[^']*'|"[^"]*")+`
-
 var (
 	// A PEM private key, through its END line or, cut short, through the
 	// end of its body.
@@ -46,16 +42,7 @@ var (
 	mysqlPasswordRe = regexp.MustCompile(
 		`((?:mysql|mariadb|mysqldump|mysqladmin)\b[^\n|;&]*?\s-p)(` + shellWord + `)`)
 	sshpassRe = regexp.MustCompile(`(\bsshpass\s+-p\s*)(` + shellWord + `)`)
-	// What an agent-browser command types into a page: `fill @e26 "x"`,
-	// `type @e1 x`, `keyboard type|inserttext x`, `find ... fill x`, `eval
-	// <script>` and the `auth` subcommands. The words after them are masked to
-	// the end of the command, flags included: a login typed through exec must
-	// not reach the log.
-	agentBrowserTextRe = regexp.MustCompile(
-		`(\bagent-browser\b[^\n|;&]*?\s(?:(?:fill|type)\s+` + shellWord + `|keyboard\s+(?:type|inserttext)|eval|auth\s+` + shellWord +
-			`|find\b[^\n|;&]*?\s(?:fill|type))\s+)(` + commandWord + `(?:[ \t]+` + commandWord + `)*)`,
-	)
-	jwtRe = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
+	jwtRe     = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
 	// Hulk keys keep their public part (`hulk_<kind>.key_<id>.`), which
 	// identifies the key without exposing it.
 	hulkKeyRe = regexp.MustCompile(`(\bhulk_[a-z]+\.key_[A-Za-z0-9]+\.)[A-Za-z0-9_-]{16,}`)
@@ -129,7 +116,7 @@ var textRules = []textRule{
 	{[]string{"--pass"}, maskTailOf(passwordFlagRe)},
 	{[]string{"mysql", "mariadb"}, maskTailOf(mysqlPasswordRe)},
 	{[]string{"sshpass"}, maskTailOf(sshpassRe)},
-	{[]string{"agent-browser"}, replaceWith(agentBrowserTextRe, "${1}"+Mask)},
+	{[]string{"agent-browser"}, maskAgentBrowser},
 	{[]string{"eyj"}, replaceWith(jwtRe, Mask)},
 	{[]string{"hulk_"}, replaceWith(hulkKeyRe, "${1}"+Mask)},
 	{
