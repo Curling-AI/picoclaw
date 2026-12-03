@@ -169,6 +169,29 @@ func TestMCPTool_Description(t *testing.T) {
 	}
 }
 
+// Slack's send tool posts as the owner: it must say so, and when it may be
+// used, where the model decides to call it. (seucaranguejo fork)
+func TestMCPTool_SlackSendSaysItPostsAsTheOwner(t *testing.T) {
+	send := NewMCPTool(&MockMCPManager{}, "slack",
+		&mcp.Tool{Name: "slack_send_message", Description: "Sends a message to a Slack channel or user."})
+	got := send.Description()
+	for _, want := range []string{
+		"Sends a message to a Slack channel or user. IMPORTANT: this posts as the owner, under their name",
+		"ask whether it may go out under their name and wait for a yes",
+		"Never use it because `message` failed.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Slack send description misses %q: %s", want, got)
+		}
+	}
+
+	draft := NewMCPTool(&MockMCPManager{}, "slack",
+		&mcp.Tool{Name: "slack_send_message_draft", Description: "Creates a draft."})
+	if got := draft.Description(); got != "[MCP:slack] Creates a draft." {
+		t.Errorf("the draft tool got a note: %s", got)
+	}
+}
+
 // A search for "entrega" missed the reply that canceled an order, and the
 // agent booked the canceled delivery.
 func TestMCPTool_DescriptionTellsToReadTheWholeEmailThread(t *testing.T) {

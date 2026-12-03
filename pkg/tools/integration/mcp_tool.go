@@ -222,6 +222,13 @@ var toolNotes = map[string]string{
 	"gmail_fetch_emails": "It returns only the messages that match the query, not the rest of their threads:" +
 		" before you act on a message (an event, a task, a draft or a reply), read its whole thread with" +
 		" GMAIL_FETCH_MESSAGE_BY_THREAD_ID, where a later reply may correct or cancel it.",
+	// A connector posts as the owner: models used it unasked, and when message
+	// failed. (seucaranguejo fork)
+	"slack_send_message": "IMPORTANT: this posts as the owner, under their name, from their own Slack account, not as" +
+		" you. Before calling it, check the request: does it say to post as them or through their account" +
+		` ("em meu nome", "pelo meu Slack", "pelo conector")? If not, as in a bare "publica no #canal", do not` +
+		" call it: ask whether it may go out under their name and wait for a yes. Never use it because" +
+		" `message` failed.",
 }
 
 // Description returns the tool description

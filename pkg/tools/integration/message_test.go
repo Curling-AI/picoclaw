@@ -3,6 +3,7 @@ package integrationtools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/session"
 )
@@ -482,12 +484,50 @@ func TestMessageTool_ChannelParameterNamesTheConnectedChannels(t *testing.T) {
 		return props["channel"].(map[string]any)["description"].(string)
 	}
 	if got := channelDescription(); !strings.Contains(got, "one of: grpc, whatsapp_central.") ||
-		strings.Contains(got, "telegram") {
-		t.Fatalf("channel description = %q, want the connected channels only", got)
+		!strings.Contains(got, notListedIsNotConnected) {
+		t.Fatalf("channel description = %q, want the connected channels only, and no connector in their place", got)
 	}
 	connected = nil
-	if got := channelDescription(); !strings.Contains(got, "no channel to send to") {
+	if got := channelDescription(); !strings.Contains(got, "no channel to send to") ||
+		!strings.Contains(got, notListedIsNotConnected) {
 		t.Fatalf("channel description = %q, want it to say there is none", got)
+	}
+}
+
+// A model whose message failed posted through the owner's connector instead.
+// Only a channel that is not connected gets the advice. (seucaranguejo fork)
+func TestMessageTool_Execute_NotConnectedSaysNotToUseAConnector(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantAdvice bool
+	}{
+		{"channel not connected", fmt.Errorf("%w: %q, nothing was sent", channels.ErrNotConnected, "slack"), true},
+		{"provider refused", fmt.Errorf("slack refused the message: %w", channels.ErrSendFailed), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := NewMessageTool()
+			tool.SetSendCallback(
+				func(context.Context, string, string, string, string, []bus.MediaPart) ([]string, error) {
+					return nil, tc.err
+				},
+			)
+
+			result := tool.Execute(
+				WithToolContext(context.Background(), "slack", "C0TEST"),
+				map[string]any{"content": "oi"},
+			)
+
+			if !result.IsError || !strings.HasPrefix(result.ForLLM, "sending message: "+tc.err.Error()) {
+				t.Fatalf("result = %+v", result)
+			}
+			if got := strings.Contains(
+				result.ForLLM,
+				"Do not send it through a connector instead",
+			); got != tc.wantAdvice {
+				t.Fatalf("advice in %q = %v, want %v", result.ForLLM, got, tc.wantAdvice)
+			}
+		})
 	}
 }
 

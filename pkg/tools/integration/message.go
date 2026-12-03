@@ -2,6 +2,7 @@ package integrationtools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"mime"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/h2non/filetype"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
@@ -84,11 +86,21 @@ func (t *MessageTool) channelDescription() string {
 	names := t.listChannels()
 	sort.Strings(names)
 	if len(names) == 0 {
-		return "Optional: target channel. This assistant has no channel to send to; omit to answer in the current conversation."
+		return "Optional: target channel. This assistant has no channel to send to; omit to answer in the current conversation." +
+			notListedIsNotConnected
 	}
 	return "Optional: target channel, one of: " + strings.Join(names, ", ") +
-		". No other channel exists; omit to answer in the current conversation."
+		". No other channel exists; omit to answer in the current conversation." + notListedIsNotConnected
 }
+
+// A connector posts as the owner, so it is no stand-in for a channel this
+// assistant lacks. (seucaranguejo fork)
+const (
+	notListedIsNotConnected = " A Slack, Telegram or WhatsApp chat not listed here is not connected: a connector would" +
+		" post as the owner, which needs their explicit ask."
+	notConnectedAdvice = ". Do not send it through a connector instead: a connector posts under the owner's name." +
+		" Tell the owner it was not sent; they can connect the channel or ask you to post as themselves."
+)
 
 func (t *MessageTool) Name() string {
 	return "message"
@@ -294,11 +306,11 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	ids, err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts)
 	t.recordSend(ToolSessionKey(ctx), sentTarget{Channel: channel, ChatID: chatID}, err)
 	if err != nil {
-		return &ToolResult{
-			ForLLM:  fmt.Sprintf("sending message: %v", err),
-			IsError: true,
-			Err:     err,
+		forLLM := fmt.Sprintf("sending message: %v", err)
+		if errors.Is(err, channels.ErrNotConnected) {
+			forLLM += notConnectedAdvice
 		}
+		return &ToolResult{ForLLM: forLLM, IsError: true, Err: err}
 	}
 
 	status := fmt.Sprintf("Message sent to %s:%s", channel, chatID)
