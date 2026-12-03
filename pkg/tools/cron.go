@@ -59,6 +59,12 @@ type toolFeedbackDismisser interface {
 	DismissToolFeedback(ctx context.Context, channel, chatID string)
 }
 
+// undeliveredReporter reports the messages a run sent with the message tool
+// that did not go out (agent.AgentLoop). (seucaranguejo fork)
+type undeliveredReporter interface {
+	TakeUndelivered(sessionKey string) error
+}
+
 // maxMirroredCommandOutput bounds what a command job's run adds to the chat's
 // conversation: a job every few minutes with a long stdout would otherwise grow
 // the history by that much on every run. It is one Telegram message.
@@ -965,6 +971,10 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 			ChatID:     chatID,
 		},
 	)
+	var undelivered error
+	if reporter, ok := t.executor.(undeliveredReporter); ok {
+		undelivered = reporter.TakeUndelivered(sessionKey)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -993,6 +1003,16 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		// animation would keep running and which the next reply would edit.
 		// (seucaranguejo fork — MST-795)
 		dismisser.DismissToolFeedback(ctx, channel, chatID)
+	}
+	// A message the run sent that did not go out fails the run, though its
+	// answer reached the chat: the run did not deliver what it was asked to.
+	// shortcut: only a later send to the same chat clears a failure, so a run
+	// that retried under another channel name fails too; count by intended
+	// destination if that turns out common. (seucaranguejo fork)
+	if undelivered != nil && result.Status == turnresult.Completed {
+		logger.WarnCF("cron", "Automation run did not deliver a message it sent",
+			map[string]any{"job_id": job.ID, "session_key": sessionKey, "error": undelivered.Error()})
+		return turnresult.Result{Status: turnresult.Failed, Content: result.Content}, undelivered
 	}
 	return result, nil
 }

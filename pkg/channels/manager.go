@@ -1664,8 +1664,9 @@ func (m *Manager) sendWithRetry(
 			return msgIDs, nil
 		}
 
-		// Permanent failures — don't retry
-		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) {
+		// Permanent failures, and posts that may already be out — don't retry
+		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) ||
+			errors.Is(lastErr, ErrUnconfirmed) {
 			break
 		}
 
@@ -1860,8 +1861,9 @@ func (m *Manager) sendMediaWithRetry(
 			return msgIDs, nil
 		}
 
-		// Permanent failures — don't retry
-		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) {
+		// Permanent failures, and posts that may already be out — don't retry
+		if errors.Is(lastErr, ErrNotRunning) || errors.Is(lastErr, ErrSendFailed) ||
+			errors.Is(lastErr, ErrUnconfirmed) {
 			break
 		}
 
@@ -2142,7 +2144,9 @@ func (m *Manager) unregisterChannelLocked(name string) {
 // worker's rate limiter and retry logic. It blocks until the message is
 // delivered (or all retries are exhausted), which preserves ordering when
 // a subsequent operation depends on the message having been sent.
-func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) error {
+//
+// It returns the IDs the platform gave the delivered message.
+func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, error) {
 	msg = bus.NormalizeOutboundMessage(msg)
 	channelName := outboundMessageChannel(msg)
 
@@ -2152,10 +2156,10 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 	m.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("channel %s not found", channelName)
+		return nil, m.notConnectedError(channelName)
 	}
 	if !wExists || w == nil {
-		return fmt.Errorf("channel %s has no active worker", channelName)
+		return nil, fmt.Errorf("channel %s has no active worker", channelName)
 	}
 
 	maxLen := 0
@@ -2173,20 +2177,36 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 		if len(chunks) == 1 {
 			msg.Content = chunks[0]
 		}
-		if _, err := m.sendWithRetry(ctx, channelName, w, msg); err != nil {
-			return fmt.Errorf("channel %s did not deliver the message: %w", channelName, err)
+		ids, err := m.sendWithRetry(ctx, channelName, w, msg)
+		if err != nil {
+			return nil, fmt.Errorf("channel %s did not deliver the message: %w", channelName, err)
 		}
-		return nil
+		return ids, nil
 	}
+	var ids []string
 	for i, chunk := range chunks {
 		chunkMsg := msg
 		chunkMsg.Content = chunk
-		if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
-			return fmt.Errorf("channel %s delivered %d of %d parts of the message: %w",
+		partIDs, err := m.sendWithRetry(ctx, channelName, w, chunkMsg)
+		if err != nil {
+			return nil, fmt.Errorf("channel %s delivered %d of %d parts of the message: %w",
 				channelName, i, len(chunks), err)
 		}
+		ids = append(ids, partIDs...)
 	}
-	return nil
+	return ids, nil
+}
+
+// notConnectedError says nothing was sent and names the channels this
+// assistant has, so the agent does not guess another name. (seucaranguejo fork)
+func (m *Manager) notConnectedError(channelName string) error {
+	names := m.GetEnabledChannels()
+	sort.Strings(names)
+	connected := "none"
+	if len(names) > 0 {
+		connected = strings.Join(names, ", ")
+	}
+	return fmt.Errorf("%w: %q, nothing was sent; it can send to: %s", ErrNotConnected, channelName, connected)
 }
 
 // SendMedia sends outbound media synchronously through the channel worker's
@@ -2203,7 +2223,7 @@ func (m *Manager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) e
 	m.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("channel %s not found", channelName)
+		return m.notConnectedError(channelName)
 	}
 	if !wExists || w == nil {
 		return fmt.Errorf("channel %s has no active worker", channelName)

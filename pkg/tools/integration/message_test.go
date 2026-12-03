@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -21,7 +22,7 @@ func TestMessageTool_Execute_Success(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		sentChannel = channel
 		sentChatID = chatID
 		sentContent = content
@@ -32,7 +33,7 @@ func TestMessageTool_Execute_Success(t *testing.T) {
 			t.Fatalf("expected empty turn metadata in basic context, got agent=%q session=%q scope=%+v",
 				ToolAgentID(ctx), ToolSessionKey(ctx), ToolSessionScope(ctx))
 		}
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
@@ -83,10 +84,10 @@ func TestMessageTool_Execute_WithCustomChannel(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		sentChannel = channel
 		sentChatID = chatID
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "default-channel", "default-chat-id")
@@ -122,8 +123,8 @@ func TestMessageTool_Execute_SendFailure(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
-		return sendErr
+	) ([]string, error) {
+		return nil, sendErr
 	})
 
 	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
@@ -179,8 +180,8 @@ func TestMessageTool_Execute_NoTargetChannel(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
-		return nil
+	) ([]string, error) {
+		return nil, nil
 	})
 
 	ctx := context.Background()
@@ -327,9 +328,9 @@ func TestMessageTool_Execute_WithMediaDisabled(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		t.Fatal("send callback should not run when message media is disabled")
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "telegram", "-1001")
@@ -354,9 +355,9 @@ func TestMessageTool_Execute_WithReplyToMessageID(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		sentReplyTo = replyToMessageID
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
@@ -383,11 +384,11 @@ func TestMessageTool_Execute_PropagatesTurnSessionMetadata(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		gotAgentID = ToolAgentID(ctx)
 		gotSessionKey = ToolSessionKey(ctx)
 		gotScope = ToolSessionScope(ctx)
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "test-channel", "test-chat-id")
@@ -433,10 +434,10 @@ func TestMessageTool_Execute_WithMedia(t *testing.T) {
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
+	) ([]string, error) {
 		gotContent = content
 		gotParts = append([]bus.MediaPart(nil), mediaParts...)
-		return nil
+		return nil, nil
 	})
 
 	ctx := WithToolContext(context.Background(), "telegram", "-1001")
@@ -465,5 +466,73 @@ func TestMessageTool_Execute_WithMedia(t *testing.T) {
 	}
 	if gotParts[0].Type == "" {
 		t.Fatal("expected media type to be inferred")
+	}
+}
+
+// The channel parameter names the channels the assistant has: the fixed
+// "telegram, whatsapp, etc." made models send to channels that did not exist.
+// (seucaranguejo fork)
+func TestMessageTool_ChannelParameterNamesTheConnectedChannels(t *testing.T) {
+	tool := NewMessageTool()
+	connected := []string{"whatsapp_central", "grpc"}
+	tool.SetChannelLister(func() []string { return connected })
+
+	channelDescription := func() string {
+		props := tool.Parameters()["properties"].(map[string]any)
+		return props["channel"].(map[string]any)["description"].(string)
+	}
+	if got := channelDescription(); !strings.Contains(got, "one of: grpc, whatsapp_central.") ||
+		strings.Contains(got, "telegram") {
+		t.Fatalf("channel description = %q, want the connected channels only", got)
+	}
+	connected = nil
+	if got := channelDescription(); !strings.Contains(got, "no channel to send to") {
+		t.Fatalf("channel description = %q, want it to say there is none", got)
+	}
+}
+
+// What the platform gave the message reaches the agent, so a delivery can be
+// pointed at. (seucaranguejo fork)
+func TestMessageTool_Execute_ReportsThePlatformMessageID(t *testing.T) {
+	tool := NewMessageTool()
+	tool.SetSendCallback(func(context.Context, string, string, string, string, []bus.MediaPart) ([]string, error) {
+		return []string{"1764700000.000100"}, nil
+	})
+
+	result := tool.Execute(WithToolContext(context.Background(), "slack", "C0TEST"), map[string]any{"content": "oi"})
+
+	if result.IsError || result.ForLLM != "Message sent to slack:C0TEST (message id 1764700000.000100)" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// A send that failed stays undelivered until a send to the same chat goes
+// out; one to another chat does not cover it. (seucaranguejo fork)
+func TestMessageTool_TakeUndelivered(t *testing.T) {
+	tool := NewMessageTool()
+	refuse := map[string]error{"slack": errors.New("channel not connected to this assistant: \"slack\"")}
+	tool.SetSendCallback(func(_ context.Context, channel, _, _, _ string, _ []bus.MediaPart) ([]string, error) {
+		return nil, refuse[channel]
+	})
+	ctx := WithToolSessionContext(context.Background(), "main", "agent:cron-job-run", nil)
+	send := func(channel, chatID string) {
+		tool.Execute(ctx, map[string]any{"content": "resumo", "channel": channel, "chat_id": chatID})
+	}
+
+	send("slack", "C0TEST")
+	send("grpc", "chat-1")
+	err := tool.TakeUndelivered("agent:cron-job-run")
+	if err == nil || !strings.Contains(err.Error(), "slack:C0TEST") || strings.Contains(err.Error(), "grpc") {
+		t.Fatalf("TakeUndelivered() = %v, want the slack send only", err)
+	}
+	if err := tool.TakeUndelivered("agent:cron-job-run"); err != nil {
+		t.Fatalf("second TakeUndelivered() = %v, want the failures forgotten", err)
+	}
+
+	send("slack", "C0TEST")
+	delete(refuse, "slack")
+	send("slack", "C0TEST")
+	if err := tool.TakeUndelivered("agent:cron-job-run"); err != nil {
+		t.Fatalf("TakeUndelivered() after a delivery to the same chat = %v, want nil", err)
 	}
 }

@@ -32,7 +32,7 @@ func (a *channelManagerAdapter) InvokeTypingStop(channel, chatID string) {
 	a.inner.InvokeTypingStop(channel, chatID)
 }
 
-func (a *channelManagerAdapter) SendMessage(ctx context.Context, msg bus.OutboundMessage) error {
+func (a *channelManagerAdapter) SendMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, error) {
 	return a.inner.SendMessage(ctx, msg)
 }
 

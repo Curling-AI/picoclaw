@@ -304,8 +304,8 @@ func TestMirrorDelivery_KeepsTheRefusalNoticeOutOfTheChat(t *testing.T) {
 
 type refusingChannelManager struct{ *recordingChannelManager }
 
-func (refusingChannelManager) SendMessage(context.Context, bus.OutboundMessage) error {
-	return errors.New("outside the 24h window")
+func (refusingChannelManager) SendMessage(context.Context, bus.OutboundMessage) ([]string, error) {
+	return nil, errors.New("outside the 24h window")
 }
 
 func TestMirrorDelivery_RefusedSendIsNotMirrored(t *testing.T) {
