@@ -340,15 +340,23 @@ func (c *SlackChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessa
 	}
 
 	if sent > 0 && caption != "" {
+		// Like Send, the caption goes again only when Slack certainly did not
+		// take it. (seucaranguejo fork)
 		err := c.retryMediaStep(ctx, slackMediaStepAttempts, func() error {
-			return c.postTextFn(ctx, channelID, threadTS, caption)
+			if err := c.postTextFn(ctx, channelID, threadTS, caption); err != nil {
+				return classifyPostError(err)
+			}
+			return nil
 		})
 		if err != nil {
 			logger.ErrorCF("slack", "Failed to post media caption", map[string]any{
 				"error": err.Error(),
 			})
-			return nil, slackPartialMediaError(sent, len(msg.Parts),
-				"posting the caption failed, not sent: the caption", notSent)
+			stopped := "posting the caption failed, not sent: the caption"
+			if errors.Is(err, channels.ErrUnconfirmed) {
+				stopped = "slack did not confirm the caption, it may have been posted"
+			}
+			return nil, slackPartialMediaError(sent, len(msg.Parts), stopped, notSent)
 		}
 	}
 
@@ -383,12 +391,16 @@ func slackPartialMediaError(sent, total int, stopped string, notSent []string) e
 // retryMediaStep runs an upload or the caption post of SendMedia up to
 // attempts times, the wait doubling from slackMediaStepBackoff. A rate limit
 // waits its Retry-After when longer, and one longer than slackMediaMaxWait
-// ends the retries, as does the end of ctx. It returns the step's last error.
+// ends the retries, as does the end of ctx. A post classifyPostError calls
+// refused or unconfirmed is not tried again. It returns the step's last error.
 // (seucaranguejo fork — MST-957)
 func (c *SlackChannel) retryMediaStep(ctx context.Context, attempts int, step func() error) error {
 	err := step()
 	backoff := slackMediaStepBackoff
 	for try := 1; err != nil && try < attempts; try++ {
+		if errors.Is(err, channels.ErrUnconfirmed) || errors.Is(err, channels.ErrSendFailed) {
+			return err
+		}
 		wait := backoff
 		var limited *slack.RateLimitedError
 		if errors.As(err, &limited) {
