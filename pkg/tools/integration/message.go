@@ -298,13 +298,15 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		return &ToolResult{ForLLM: "Message sending not configured", IsError: true}
 	}
 
+	target := sentTarget{Channel: channel, ChatID: chatID}
 	parts, err := t.buildMediaParts(channel, chatID, content, mediaArgs)
 	if err != nil {
+		t.recordSend(ToolSessionKey(ctx), target, err)
 		return &ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
 	}
 
 	ids, err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts)
-	t.recordSend(ToolSessionKey(ctx), sentTarget{Channel: channel, ChatID: chatID}, err)
+	t.recordSend(ToolSessionKey(ctx), target, err)
 	if err != nil {
 		forLLM := fmt.Sprintf("sending message: %v", err)
 		if errors.Is(err, channels.ErrNotConnected) {

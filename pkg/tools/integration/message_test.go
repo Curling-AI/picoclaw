@@ -546,6 +546,31 @@ func TestMessageTool_Execute_ReportsThePlatformMessageID(t *testing.T) {
 	}
 }
 
+// An attachment that could not be prepared leaves the message undelivered, like
+// a send that failed. (seucaranguejo fork)
+func TestMessageTool_TakeUndelivered_MediaNotPrepared(t *testing.T) {
+	tool := NewMessageTool()
+	dir := t.TempDir()
+	tool.ConfigureLocalMedia(dir, true, 1024*1024, []*regexp.Regexp{})
+	tool.SetMediaStore(media.NewFileMediaStore())
+	tool.SetSendCallback(func(context.Context, string, string, string, string, []bus.MediaPart) ([]string, error) {
+		return nil, nil
+	})
+	ctx := WithToolSessionContext(context.Background(), "main", "agent:cron-job-run", nil)
+
+	result := tool.Execute(ctx, map[string]any{
+		"content": "resumo", "channel": "slack", "chat_id": "C0TEST",
+		"media": []any{map[string]any{"path": filepath.Join(dir, "missing.pdf")}},
+	})
+
+	if !result.IsError {
+		t.Fatalf("result = %+v, want an error for the missing file", result)
+	}
+	if err := tool.TakeUndelivered("agent:cron-job-run"); err == nil || !strings.Contains(err.Error(), "slack:C0TEST") {
+		t.Fatalf("TakeUndelivered() = %v, want the slack message", err)
+	}
+}
+
 // A send that failed stays undelivered until a send to the same chat goes
 // out; one to another chat does not cover it. (seucaranguejo fork)
 func TestMessageTool_TakeUndelivered(t *testing.T) {
