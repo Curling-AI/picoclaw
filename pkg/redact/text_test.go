@@ -185,6 +185,18 @@ func TestText_MasksCredentials(t *testing.T) {
 			secret: "ter2",
 		},
 		{
+			name:   "password flag with an escaped quote and a space",
+			in:     `tool login --password "pa\"ss hunter2"`,
+			want:   `tool login --password [REDACTED]`,
+			secret: "hunter2",
+		},
+		{
+			name:   "password flag with an escaped space",
+			in:     `tool login --password a\ hunter2 next`,
+			want:   `tool login --password [REDACTED] next`,
+			secret: "hunter2",
+		},
+		{
 			name:   "JSON escaped inside a string",
 			in:     `{"command":"curl -d '{\"senha\":\"hunter2\"}' https://x"}`,
 			want:   `{"command":"curl -d '{\"senha\":\"[REDACTED]\"}' https://x"}`,
@@ -225,6 +237,181 @@ func TestText_MasksCredentials(t *testing.T) {
 				t.Fatalf("Text(%q) = %q still contains %q", tt.in, got, tt.secret)
 			}
 		})
+	}
+}
+
+// A login typed through exec reached the pod log in clear text: the exec
+// tool's command is logged through Text.
+func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`agent-browser --session xlogin fill @e26 "hunter 2"`, `agent-browser --session xlogin fill @e26 [REDACTED]`},
+		{`agent-browser fill @e26 hunter2 --session xlogin`, `agent-browser fill @e26 [REDACTED]`},
+		{
+			`agent-browser type @e1 'hunter2' && agent-browser press Enter`,
+			`agent-browser type @e1 [REDACTED] && agent-browser press Enter`,
+		},
+		{`agent-browser keyboard type hunter2`, `agent-browser keyboard type [REDACTED]`},
+		{`agent-browser keyboard inserttext "hunter2"`, `agent-browser keyboard inserttext [REDACTED]`},
+		{`agent-browser find label Senha fill hunter2`, `agent-browser find label Senha fill [REDACTED]`},
+		{`agent-browser eval "document.querySelector('#pw').value='hunter2'"`, `agent-browser eval [REDACTED]`},
+		{`agent-browser auth save x --username me --password hunter2`, `agent-browser auth save [REDACTED]`},
+		{`/usr/local/bin/agent-browser-real fill @e2 hunter2`, `/usr/local/bin/agent-browser-real fill @e2 [REDACTED]`},
+		// Any subcommand outside safeBrowserCommands is masked after its name.
+		{`agent-browser set credentials me hunter2`, `agent-browser set [REDACTED]`},
+		{`agent-browser set headers '{"X-Auth":"hunter2"}'`, `agent-browser set [REDACTED]`},
+		{`agent-browser cookies set auth_token hunter2`, `agent-browser cookies [REDACTED]`},
+		{`agent-browser storage local set pw hunter2`, `agent-browser storage [REDACTED]`},
+		{`agent-browser dialog accept "hunter2"`, `agent-browser dialog [REDACTED]`},
+		{`agent-browser network route "https://x/*" --body '{"pw":"hunter2"}'`, `agent-browser network [REDACTED]`},
+		{`agent-browser type "hunter 2"`, `agent-browser type [REDACTED]`},
+		{`agent-browser fill "#password" hunter2`, `agent-browser fill [REDACTED]`},
+		{`npx agent-browser fill @e1 hunter2`, `npx agent-browser fill @e1 [REDACTED]`},
+		{
+			`light-agent-browser --engine chrome type @e3 hunter2`,
+			`light-agent-browser --engine chrome type @e3 [REDACTED]`,
+		},
+		{`agent-browser --session open fill @e1 hunter2`, `agent-browser --session open fill @e1 [REDACTED]`},
+		{`agent-browser --json true keyboard type hunter2`, `agent-browser --json true keyboard type [REDACTED]`},
+		// A batch stays only when every command in it is safe.
+		{`agent-browser batch "open https://x.com" "fill @e26 hunter2"`, `agent-browser batch [REDACTED]`},
+		{`agent-browser batch 'fill @e26 hunter2'`, `agent-browser batch [REDACTED]`},
+		{
+			`agent-browser batch --bail "open https://x.com" "batch 'fill @e1 hunter2'"`,
+			`agent-browser batch [REDACTED]`,
+		},
+		{`echo '[["fill","@e1","hunter2"]]' | agent-browser batch`, `echo [REDACTED] | agent-browser batch`},
+		// Quotes and escapes decide where the command ends.
+		{`agent-browser --session 'a&b' fill @e1 hunter2`, `agent-browser --session 'a&b' fill @e1 [REDACTED]`},
+		{`agent-browser --session "a|b;c" type @e1 hunter2`, `agent-browser --session "a|b;c" type @e1 [REDACTED]`},
+		{`agent-browser fill @e1 "pa\"ss hunter2"`, `agent-browser fill @e1 [REDACTED]`},
+		{
+			`agent-browser fill @e1 "pa\"ss; hunter2" && agent-browser press Enter`,
+			`agent-browser fill @e1 [REDACTED] && agent-browser press Enter`,
+		},
+		{`agent-browser fill @e1 pass\;hunter2`, `agent-browser fill @e1 [REDACTED]`},
+		{`agent-browser fill @e1 $'pass\'; hunter2'`, `agent-browser fill @e1 [REDACTED]`},
+		{"agent-browser fill @e1 \\\n  hunter2", "agent-browser fill @e1 \\\n  [REDACTED]"},
+		{`x=$(agent-browser eval "pw='hunter2'"); echo done`, `x=$(agent-browser eval [REDACTED]; echo done`},
+		{
+			`timeout 30 agent-browser type @e1 hunter2 2>&1 | tail -5`,
+			`timeout 30 agent-browser type @e1 [REDACTED] | tail -5`,
+		},
+		{`bash -c "agent-browser fill @e1 'hunter2'"; echo ok`, `bash -c "agent-browser fill @e1 [REDACTED]`},
+		{
+			"cat > login.sh <<'EOF'\nagent-browser fill @e1 hunter2\nEOF",
+			"cat > login.sh <<'EOF'\nagent-browser fill @e1 [REDACTED]\nEOF",
+		},
+		// Inside a JSON string, \" quotes: the mask runs past the separator it holds.
+		{
+			`{"command":"agent-browser fill @e1 \"pa;ss hunter2\"","timeout":30}`,
+			`{"command":"agent-browser fill @e1 [REDACTED]`,
+		},
+		// What a masked command reads from stdin goes with it.
+		{
+			"agent-browser eval --stdin <<'EOF'\ndocument.querySelector('#pw').value = 'hunter2';\nEOF",
+			"agent-browser eval [REDACTED]\n[REDACTED]\nEOF",
+		},
+		{
+			"agent-browser eval --stdin <<-EOF && agent-browser press Enter\n\tconst pw = 'hunter2';\n\tEOF\n" +
+				"agent-browser snapshot -i",
+			"agent-browser eval [REDACTED] && agent-browser press Enter\n[REDACTED]\n\tEOF\nagent-browser snapshot -i",
+		},
+		{
+			"cat <<'EOF' | agent-browser eval --stdin\nfill('hunter2')\nEOF",
+			"cat [REDACTED] | agent-browser eval [REDACTED]\n[REDACTED]\nEOF",
+		},
+		{
+			`printf %s 'hunter2' | agent-browser auth save x --url https://x.com --username me --password-stdin`,
+			`printf [REDACTED] | agent-browser auth save [REDACTED]`,
+		},
+		{
+			`printf %s hunter2 | "$HOME/bin/agent-browser" auth login x`,
+			`printf [REDACTED] | "$HOME/bin/agent-browser" auth login [REDACTED]`,
+		},
+		// A line ending in |, |&, && or || goes on to the next one.
+		{
+			"printf %s hunter2 |\n  agent-browser auth save x --password-stdin",
+			"printf [REDACTED] |\n  agent-browser auth save [REDACTED]",
+		},
+		{"printf %s hunter2 |\nagent-browser eval --stdin", "printf [REDACTED] |\nagent-browser eval [REDACTED]"},
+		{
+			"cat creds.txt |& \n  tr -d hunter2 |\n\n  agent-browser auth login x",
+			"cat [REDACTED] |& \n  tr [REDACTED] |\n\n  agent-browser auth login [REDACTED]",
+		},
+		{
+			"printf %s done &\nagent-browser auth save x --password-stdin",
+			"printf %s done &\nagent-browser auth save [REDACTED]",
+		},
+		// A comment after the operator does not end the line, and `\\|` is a
+		// literal backslash before a real pipe. A # that starts a word is a
+		// comment, so the | after it is no pipe.
+		{
+			"printf %s hunter2 | # pipe\nagent-browser auth save x --password-stdin",
+			"printf [REDACTED] | # pipe\nagent-browser auth save [REDACTED]",
+		},
+		{
+			"printf %s hunter2 \\\\|\nagent-browser auth save x --password-stdin",
+			"printf [REDACTED]|\nagent-browser auth save [REDACTED]",
+		},
+		{
+			"echo done # not a pipe |\nagent-browser auth save x --password-stdin",
+			"echo done # not a pipe |\nagent-browser auth save [REDACTED]",
+		},
+		{"agent-browser fill @e1 hunter2 # note", "agent-browser fill @e1 [REDACTED]"},
+		// The headers flags carry an Authorization or a Cookie, before or after
+		// the subcommand.
+		{
+			`agent-browser --headers '{"X-Auth":"hunter2"}' open https://x.com`,
+			`agent-browser --headers [REDACTED] open https://x.com`,
+		},
+		{
+			`agent-browser open api.example.com --headers '{"X-Auth": "hunter2"}' && agent-browser snapshot -i`,
+			`agent-browser open api.example.com --headers [REDACTED] && agent-browser snapshot -i`,
+		},
+		{
+			`agent-browser --cdp-headers='{"X-Sid":"hunter2"}' snapshot -i`,
+			`agent-browser --cdp-headers=[REDACTED] snapshot -i`,
+		},
+		{
+			`agent-browser --cdp-headers "{\"X-Sid\": \"hunter2\"}" get url`,
+			`agent-browser --cdp-headers [REDACTED] get url`,
+		},
+		// A double-quoted value keeps its escaped quotes, spaces and all.
+		{
+			`agent-browser open https://api.x.com --headers "{\"X-Api-Key\": \"abc hunter2\"}"`,
+			`agent-browser open https://api.x.com --headers [REDACTED]`,
+		},
+		{
+			`agent-browser --headers "{\"X-Api-Key\": \"abc hunter2\"}" open https://api.x.com`,
+			`agent-browser --headers [REDACTED] open https://api.x.com`,
+		},
+	}
+	for _, tt := range tests {
+		if got := Text(tt.in); got != tt.want || strings.Contains(got, "hunter") {
+			t.Errorf("Text(%q)\n got  %q\n want %q", tt.in, got, tt.want)
+		}
+	}
+	for _, in := range []string{
+		`agent-browser open https://x.com/login`,
+		`agent-browser --session xlogin snapshot -i`,
+		`agent-browser click @e3 && agent-browser get text @e4`,
+		`agent-browser open https://example.com`,
+		`agent-browser snapshot -i`,
+		`agent-browser click @e3`,
+		`agent-browser get url`,
+		`agent-browser --session x open https://example.com`,
+		`cd /tmp && agent-browser press Enter`,
+		`agent-browser --json --engine chrome snapshot -i | head -50`,
+		`agent-browser batch "open https://x.com" "click @e1" "get url"`,
+		`agent-browser --version`,
+		`npm i -g agent-browser@0.20.0 && agent-browser open https://example.com`,
+		`ls ~/.agent-browser/browsers && cat ~/.agent-browser/config.json`,
+		`see https://github.com/vercel-labs/agent-browser for the docs`,
+		`agent-browser select @e1 "Brasil" && agent-browser wait --text "Bem-vindo"`,
+	} {
+		if got := Text(in); got != in {
+			t.Errorf("Text(%q) = %q, want it unchanged", in, got)
+		}
 	}
 }
 
@@ -395,6 +582,7 @@ func BenchmarkText(b *testing.B) {
 		`Tool call: exec({"command":"ls -la work/2026-11-03","session_id":"pc-12"})`,
 		`run 3f2c1a9e-1b2c-4d5e-8f90-123456789abc finished in 1.2s`,
 		`Tool call: read_file({"path":"uploads/ab12cd34-Contrato_Acme.pdf"})`,
+		`agent-browser --session xlogin fill @e26 "hunter 2" && agent-browser press Enter`,
 	} {
 		b.Run(line[:20], func(b *testing.B) {
 			for b.Loop() {

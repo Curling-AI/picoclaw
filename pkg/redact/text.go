@@ -6,8 +6,11 @@ import (
 	"strings"
 )
 
-// A shell word: bare characters and quoted runs, glued (`admin:'hunter 2'`).
-const shellWord = `(?:[^\s'"]|'[^']*'|"[^"]*")+`
+// A shell word: bare characters, escapes and quoted runs, glued
+// (`admin:'hunter 2'`, `"{\"key\": \"a b\"}"`). A double-quoted run keeps its
+// escaped quotes, as the shell reads it; `\"…\"` is the same run inside a JSON
+// string, as a log line carries it.
+const shellWord = `(?:"(?:[^"\\]|\\.)*"|\\"[^"]*\\"|'[^']*'|\\.|[^\s'"\\])+`
 
 var (
 	// A PEM private key, through its END line or, cut short, through the
@@ -38,6 +41,10 @@ var (
 		`((?:curl|wget)\b[^\n|;&]*?\s(?:-b\s*|--cookie(?:\s+|=)))(` + shellWord + `)`)
 	// `--password x`, `--password=x`, `--pass x`, `--passwd=x`.
 	passwordFlagRe = regexp.MustCompile(`(?i)(--pass(?:word|wd)?(?:=|\s+))(` + shellWord + `)`)
+	// `agent-browser --headers '{...}'` and `--cdp-headers={...}`: the HTTP
+	// headers sent with each request, an Authorization or a Cookie among them,
+	// before or after the subcommand.
+	headersFlagRe = regexp.MustCompile(`(?i)(--(?:cdp-)?headers(?:=|\s+))(` + shellWord + `)`)
 	// `mysql -phunter2` (glued: a bare `-p` prompts) and `sshpass -p hunter2`.
 	mysqlPasswordRe = regexp.MustCompile(
 		`((?:mysql|mariadb|mysqldump|mysqladmin)\b[^\n|;&]*?\s-p)(` + shellWord + `)`)
@@ -114,8 +121,10 @@ var textRules = []textRule{
 		func(s string) string { return maskTail(httpCookieRe, maskCredentialWord(httpUserRe, s)) },
 	},
 	{[]string{"--pass"}, maskTailOf(passwordFlagRe)},
+	{[]string{"--headers", "--cdp-headers"}, maskTailOf(headersFlagRe)},
 	{[]string{"mysql", "mariadb"}, maskTailOf(mysqlPasswordRe)},
 	{[]string{"sshpass"}, maskTailOf(sshpassRe)},
+	{[]string{"agent-browser"}, maskAgentBrowser},
 	{[]string{"eyj"}, replaceWith(jwtRe, Mask)},
 	{[]string{"hulk_"}, replaceWith(hulkKeyRe, "${1}"+Mask)},
 	{
