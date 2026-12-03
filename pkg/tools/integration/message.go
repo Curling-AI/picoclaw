@@ -42,10 +42,21 @@ type sentTarget struct {
 	ChatID  string
 }
 
-// failedSend is a send that failed and that no later send to the same chat
-// delivered. (seucaranguejo fork)
-type failedSend struct {
+// sentMessage is what a send tried to deliver. A later delivery covers a
+// failure only when it is the same message: same chat, same text and as many
+// attachments, since a corrected path still names the same file. A different
+// message to that chat, like a notice that the first one failed, does not.
+// (seucaranguejo fork)
+type sentMessage struct {
 	sentTarget
+	Content     string
+	Attachments int
+}
+
+// failedSend is a message that failed and that no later send delivered.
+// (seucaranguejo fork)
+type failedSend struct {
+	sentMessage
 	Err string
 }
 
@@ -201,8 +212,8 @@ func (t *MessageTool) ResetSentInRound(sessionKey string) {
 	delete(t.failedSends, sessionKey)
 }
 
-// TakeUndelivered returns an error naming each send of the session that
-// failed and that no later send to the same chat delivered, and forgets them.
+// TakeUndelivered returns an error naming each message of the session that
+// failed and that no later send delivered, and forgets them.
 // Nil when every send went out. (seucaranguejo fork)
 func (t *MessageTool) TakeUndelivered(sessionKey string) error {
 	t.mu.Lock()
@@ -219,16 +230,16 @@ func (t *MessageTool) TakeUndelivered(sessionKey string) error {
 	return fmt.Errorf("message not delivered to %s", strings.Join(parts, "; "))
 }
 
-// recordSend keeps the session's failed sends: a failure replaces an earlier
-// one to the same chat, a delivery clears it. (seucaranguejo fork)
-func (t *MessageTool) recordSend(sessionKey string, target sentTarget, err error) {
+// recordSend keeps the session's failed messages: a failure replaces an
+// earlier one of the same message, a delivery of it clears it. (seucaranguejo fork)
+func (t *MessageTool) recordSend(sessionKey string, sent sentMessage, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	kept := slices.DeleteFunc(t.failedSends[sessionKey], func(f failedSend) bool { return f.sentTarget == target })
+	kept := slices.DeleteFunc(t.failedSends[sessionKey], func(f failedSend) bool { return f.sentMessage == sent })
 	if err != nil {
-		kept = append(kept, failedSend{sentTarget: target, Err: err.Error()})
+		kept = append(kept, failedSend{sentMessage: sent, Err: err.Error()})
 	} else {
-		t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], target)
+		t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], sent.sentTarget)
 	}
 	if len(kept) == 0 {
 		delete(t.failedSends, sessionKey)
@@ -265,6 +276,36 @@ func (t *MessageTool) SetSendCallback(callback SendCallbackWithContext) {
 func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	content, _ := args["content"].(string)
 	content = strings.TrimSpace(content)
+	attachments := attachmentCount(args["media"])
+	if content == "" && attachments == 0 {
+		return &ToolResult{ForLLM: "content or media is required", IsError: true}
+	}
+
+	channel, _ := args["channel"].(string)
+	chatID, _ := args["chat_id"].(string)
+	if channel == "" {
+		channel = ToolChannel(ctx)
+	}
+	if chatID == "" {
+		chatID = ToolChatID(ctx)
+	}
+	if channel == "" || chatID == "" {
+		return &ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
+	}
+
+	// Every failure from here on is a message to this chat that did not go out.
+	sent := sentMessage{
+		sentTarget:  sentTarget{Channel: channel, ChatID: chatID},
+		Content:     content,
+		Attachments: attachments,
+	}
+	result := t.deliver(ctx, args, sent)
+	t.recordSend(ToolSessionKey(ctx), sent, deliveryError(result))
+	return result
+}
+
+// deliver checks the attachments and sends the message to sent's chat.
+func (t *MessageTool) deliver(ctx context.Context, args map[string]any, sent sentMessage) *ToolResult {
 	mediaArgs, err := parseMessageMediaArgs(args["media"])
 	if err != nil {
 		return &ToolResult{ForLLM: err.Error(), IsError: true}
@@ -275,38 +316,18 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 			IsError: true,
 		}
 	}
-	if content == "" && len(mediaArgs) == 0 {
-		return &ToolResult{ForLLM: "content or media is required", IsError: true}
-	}
-
-	channel, _ := args["channel"].(string)
-	chatID, _ := args["chat_id"].(string)
-	replyToMessageID, _ := args["reply_to_message_id"].(string)
-
-	if channel == "" {
-		channel = ToolChannel(ctx)
-	}
-	if chatID == "" {
-		chatID = ToolChatID(ctx)
-	}
-
-	if channel == "" || chatID == "" {
-		return &ToolResult{ForLLM: "No target channel/chat specified", IsError: true}
-	}
-
 	if t.sendCallback == nil {
 		return &ToolResult{ForLLM: "Message sending not configured", IsError: true}
 	}
 
-	target := sentTarget{Channel: channel, ChatID: chatID}
-	parts, err := t.buildMediaParts(channel, chatID, content, mediaArgs)
+	channel, chatID := sent.Channel, sent.ChatID
+	parts, err := t.buildMediaParts(channel, chatID, sent.Content, mediaArgs)
 	if err != nil {
-		t.recordSend(ToolSessionKey(ctx), target, err)
 		return &ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
 	}
 
-	ids, err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts)
-	t.recordSend(ToolSessionKey(ctx), target, err)
+	replyToMessageID, _ := args["reply_to_message_id"].(string)
+	ids, err := t.sendCallback(ctx, channel, chatID, sent.Content, replyToMessageID, parts)
 	if err != nil {
 		forLLM := fmt.Sprintf("sending message: %v", err)
 		if errors.Is(err, channels.ErrNotConnected) {
@@ -326,6 +347,30 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	return &ToolResult{
 		ForLLM: status,
 		Silent: true,
+	}
+}
+
+// deliveryError is why result did not deliver its message, nil when it did.
+func deliveryError(result *ToolResult) error {
+	if !result.IsError {
+		return nil
+	}
+	if result.Err != nil {
+		return result.Err
+	}
+	return errors.New(result.ForLLM)
+}
+
+// attachmentCount counts the attachments a call asked for, valid or not, so a
+// malformed one still marks the message as carrying media.
+func attachmentCount(raw any) int {
+	switch items := raw.(type) {
+	case nil:
+		return 0
+	case []any:
+		return len(items)
+	default:
+		return 1
 	}
 }
 

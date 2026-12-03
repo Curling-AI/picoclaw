@@ -1006,9 +1006,10 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	}
 	// A message the run sent that did not go out fails the run, though its
 	// answer reached the chat: the run did not deliver what it was asked to.
-	// shortcut: only a later send to the same chat clears a failure, so a run
-	// that retried under another channel name fails too; count by intended
-	// destination if that turns out common. (seucaranguejo fork)
+	// shortcut: only a later delivery of the same message (chat, text, number of
+	// attachments) clears a failure, so a run that retried with reworded text or
+	// under another channel name fails too; match more loosely if that turns out
+	// common. (seucaranguejo fork)
 	if undelivered != nil && result.Status == turnresult.Completed {
 		logger.WarnCF("cron", "Automation run did not deliver a message it sent",
 			map[string]any{"job_id": job.ID, "session_key": sessionKey, "error": undelivered.Error()})

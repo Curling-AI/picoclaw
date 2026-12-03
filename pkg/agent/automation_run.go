@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -73,19 +74,14 @@ func (al *AgentLoop) DismissToolFeedback(ctx context.Context, channel, chatID st
 
 // TakeUndelivered reports the sends of the session's message tool that did not
 // go out, so an automation run that asked for them is not recorded as
-// delivered (tools.CronTool). (seucaranguejo fork)
+// delivered (tools.CronTool). Each agent has its own message tool and a run
+// can be routed to any of them, so it reads them all. (seucaranguejo fork)
 func (al *AgentLoop) TakeUndelivered(sessionKey string) error {
-	defaultAgent := al.GetRegistry().GetDefaultAgent()
-	if defaultAgent == nil {
-		return nil
-	}
-	tool, ok := defaultAgent.Tools.Get("message")
-	if !ok {
-		return nil
-	}
-	mt, ok := tool.(*tools.MessageTool)
-	if !ok {
-		return nil
-	}
-	return mt.TakeUndelivered(sessionKey)
+	var undelivered []error
+	al.GetRegistry().ForEachTool("message", func(tool tools.Tool) {
+		if mt, ok := tool.(*tools.MessageTool); ok {
+			undelivered = append(undelivered, mt.TakeUndelivered(sessionKey))
+		}
+	})
+	return errors.Join(undelivered...)
 }
