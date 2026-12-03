@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -432,5 +433,32 @@ func TestAutomationRunWhoseMessageDidNotGoOutFails(t *testing.T) {
 	if result.Status != turnresult.Failed || err == nil ||
 		!strings.Contains(err.Error(), "slack:C0TEST") || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Fatalf("run = %q, %v; want failed, naming the send that did not go out", result.Status, err)
+	}
+}
+
+// A run routed to an agent other than the default leaves its failed sends in
+// that agent's message tool. (seucaranguejo fork)
+func TestAgentLoop_TakeUndeliveredReadsTheAgentThatRan(t *testing.T) {
+	cfg := testCfg([]config.AgentConfig{
+		{ID: "main", Default: true, Workspace: t.TempDir()},
+		{ID: "reports", Workspace: t.TempDir()},
+	})
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
+	defer al.Close()
+	reports, ok := al.GetRegistry().GetAgent("reports")
+	if !ok {
+		t.Fatal("expected the reports agent")
+	}
+	mt := tools.NewMessageTool()
+	mt.SetSendCallback(func(context.Context, string, string, string, string, []bus.MediaPart) ([]string, error) {
+		return nil, errors.New("channel_not_found")
+	})
+	reports.Tools.Register(mt)
+
+	ctx := tools.WithToolSessionContext(context.Background(), "reports", "agent:cron-job-run", nil)
+	mt.Execute(ctx, map[string]any{"content": "resumo", "channel": "slack", "chat_id": "C0TEST"})
+
+	if err := al.TakeUndelivered("agent:cron-job-run"); err == nil || !strings.Contains(err.Error(), "slack:C0TEST") {
+		t.Fatalf("TakeUndelivered() = %v, want the reports agent's failed send", err)
 	}
 }

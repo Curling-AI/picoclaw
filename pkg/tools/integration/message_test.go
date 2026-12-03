@@ -546,33 +546,92 @@ func TestMessageTool_Execute_ReportsThePlatformMessageID(t *testing.T) {
 	}
 }
 
-// An attachment that could not be prepared leaves the message undelivered, like
-// a send that failed. (seucaranguejo fork)
-func TestMessageTool_TakeUndelivered_MediaNotPrepared(t *testing.T) {
-	tool := NewMessageTool()
+// A message whose attachment could not be checked or prepared is undelivered,
+// like a send the channel refused. (seucaranguejo fork)
+func TestMessageTool_TakeUndelivered_AttachmentNotSent(t *testing.T) {
 	dir := t.TempDir()
-	tool.ConfigureLocalMedia(dir, true, 1024*1024, []*regexp.Regexp{})
-	tool.SetMediaStore(media.NewFileMediaStore())
-	tool.SetSendCallback(func(context.Context, string, string, string, string, []bus.MediaPart) ([]string, error) {
-		return nil, nil
-	})
-	ctx := WithToolSessionContext(context.Background(), "main", "agent:cron-job-run", nil)
-
-	result := tool.Execute(ctx, map[string]any{
-		"content": "resumo", "channel": "slack", "chat_id": "C0TEST",
-		"media": []any{map[string]any{"path": filepath.Join(dir, "missing.pdf")}},
-	})
-
-	if !result.IsError {
-		t.Fatalf("result = %+v, want an error for the missing file", result)
+	cases := map[string]any{
+		"file not found":     []any{map[string]any{"path": filepath.Join(dir, "missing.pdf")}},
+		"attachment no path": []any{map[string]any{}},
+		"media not a list":   "report.pdf",
 	}
-	if err := tool.TakeUndelivered("agent:cron-job-run"); err == nil || !strings.Contains(err.Error(), "slack:C0TEST") {
-		t.Fatalf("TakeUndelivered() = %v, want the slack message", err)
+	for name, media := range cases {
+		t.Run(name, func(t *testing.T) {
+			tool := newMediaMessageTool(t, dir, nil)
+			ctx := WithToolSessionContext(context.Background(), "main", "agent:cron-job-run", nil)
+
+			result := tool.Execute(ctx, map[string]any{
+				"content": "resumo", "channel": "slack", "chat_id": "C0TEST", "media": media,
+			})
+
+			if !result.IsError {
+				t.Fatalf("result = %+v, want an error", result)
+			}
+			if err := tool.TakeUndelivered(
+				"agent:cron-job-run",
+			); err == nil ||
+				!strings.Contains(err.Error(), "slack:C0TEST") {
+				t.Fatalf("TakeUndelivered() = %v, want the slack message", err)
+			}
+		})
 	}
 }
 
-// A send that failed stays undelivered until a send to the same chat goes
-// out; one to another chat does not cover it. (seucaranguejo fork)
+// Another message to the same chat, such as a notice that the report did not
+// go or its text without the file, does not cover the report; the report sent
+// again with its path corrected does. (seucaranguejo fork)
+func TestMessageTool_TakeUndelivered_OnlyTheSameMessageCoversIt(t *testing.T) {
+	dir := t.TempDir()
+	report := filepath.Join(dir, "report.pdf")
+	if err := os.WriteFile(report, []byte("%PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var delivered []string
+	tool := newMediaMessageTool(t, dir, &delivered)
+	ctx := WithToolSessionContext(context.Background(), "main", "agent:cron-job-run", nil)
+	send := func(content, path string) {
+		args := map[string]any{"content": content, "channel": "slack", "chat_id": "C0TEST"}
+		if path != "" {
+			args["media"] = []any{map[string]any{"path": path}}
+		}
+		tool.Execute(ctx, args)
+	}
+
+	send("relatório", filepath.Join(dir, "reports", "report.pdf"))
+	send("não consegui anexar o relatório", "")
+	send("relatório", "")
+	if err := tool.TakeUndelivered("agent:cron-job-run"); err == nil || !strings.Contains(err.Error(), "slack:C0TEST") {
+		t.Fatalf("TakeUndelivered() after a notice and the text alone = %v, want the report undelivered", err)
+	}
+
+	send("relatório", filepath.Join(dir, "reports", "report.pdf"))
+	send("relatório", report)
+	if err := tool.TakeUndelivered("agent:cron-job-run"); err != nil {
+		t.Fatalf("TakeUndelivered() after the report went out = %v, want nil", err)
+	}
+	if len(delivered) != 3 {
+		t.Fatalf("delivered = %v, want the notice, the text alone and the report", delivered)
+	}
+}
+
+// newMediaMessageTool is a message tool that can attach files from dir and
+// whose sends all go out, appended to delivered when it is not nil.
+func newMediaMessageTool(t *testing.T, dir string, delivered *[]string) *MessageTool {
+	t.Helper()
+	tool := NewMessageTool()
+	tool.ConfigureLocalMedia(dir, true, 1024*1024, []*regexp.Regexp{})
+	tool.SetMediaStore(media.NewFileMediaStore())
+	tool.SetSendCallback(func(_ context.Context, _, _, content, _ string, _ []bus.MediaPart) ([]string, error) {
+		if delivered != nil {
+			*delivered = append(*delivered, content)
+		}
+		return nil, nil
+	})
+	return tool
+}
+
+// A send that failed stays undelivered until the same message goes out; a
+// send to another chat does not cover it. (seucaranguejo fork)
 func TestMessageTool_TakeUndelivered(t *testing.T) {
 	tool := NewMessageTool()
 	refuse := map[string]error{"slack": errors.New("channel not connected to this assistant: \"slack\"")}
