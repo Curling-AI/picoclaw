@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -200,7 +201,7 @@ func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]str
 
 	_, ts, err := c.api.PostMessageContext(ctx, channelID, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("slack send: %w", channels.ErrTemporary)
+		return nil, classifyPostError(err)
 	}
 
 	if ref, ok := c.pendingAcks.LoadAndDelete(deliveryChatID); ok {
@@ -220,6 +221,28 @@ func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]str
 	})
 
 	return []string{ts}, nil
+}
+
+// classifyPostError tells why chat.postMessage failed, keeping Slack's own
+// reason. Only a post Slack certainly did not take goes again: a refusal is
+// final, and a post that got no answer may already be in the conversation.
+// (seucaranguejo fork)
+func classifyPostError(err error) error {
+	var limited *slack.RateLimitedError
+	var refused slack.SlackErrorResponse
+	var status slack.StatusCodeError
+	var netErr *net.OpError
+	switch {
+	case errors.As(err, &limited):
+		return fmt.Errorf("slack send: %w: %w", channels.ErrRateLimit, err)
+	case errors.As(err, &refused), errors.As(err, &status) && status.Code < 500:
+		return fmt.Errorf("slack refused the message: %w: %w", channels.ErrSendFailed, err)
+	case errors.As(err, &netErr) && netErr.Op == "dial":
+		return fmt.Errorf("slack send: %w: %w", channels.ErrTemporary, err)
+	default:
+		return fmt.Errorf("slack did not confirm the message, it may have been posted: %w: %w",
+			channels.ErrUnconfirmed, err)
+	}
 }
 
 // SendMedia implements the channels.MediaSender interface.

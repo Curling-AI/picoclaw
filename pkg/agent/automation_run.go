@@ -70,3 +70,22 @@ func (al *AgentLoop) DismissToolFeedback(ctx context.Context, channel, chatID st
 	defer cancel()
 	al.channelManager.DismissToolFeedback(dismissCtx, channel, chatID, nil)
 }
+
+// TakeUndelivered reports the sends of the session's message tool that did not
+// go out, so an automation run that asked for them is not recorded as
+// delivered (tools.CronTool). (seucaranguejo fork)
+func (al *AgentLoop) TakeUndelivered(sessionKey string) error {
+	defaultAgent := al.GetRegistry().GetDefaultAgent()
+	if defaultAgent == nil {
+		return nil
+	}
+	tool, ok := defaultAgent.Tools.Get("message")
+	if !ok {
+		return nil
+	}
+	mt, ok := tool.(*tools.MessageTool)
+	if !ok {
+		return nil
+	}
+	return mt.TakeUndelivered(sessionKey)
+}

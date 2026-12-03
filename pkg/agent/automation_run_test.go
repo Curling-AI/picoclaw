@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/cron"
+	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
@@ -384,5 +386,51 @@ func TestLateResultOutsideAnAutomationRunIsDeliveredAsItIs(t *testing.T) {
 		}
 	default:
 		t.Fatal("the chat conversation's answer was not published")
+	}
+}
+
+// The reported case, through the real wiring: the run posts with the message
+// tool to a channel the assistant does not have, answers in the chat, and the
+// run is recorded as failed, not as completed. (seucaranguejo fork)
+func TestAutomationRunWhoseMessageDidNotGoOutFails(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	msgBus := bus.NewMessageBus()
+	al := NewAgentLoop(cfg, msgBus, &scriptedProvider{script: []providers.LLMResponse{
+		{ToolCalls: []providers.ToolCall{{
+			ID:        "call-1",
+			Type:      "function",
+			Name:      "message",
+			Arguments: map[string]any{"channel": "slack", "chat_id": "C0TEST", "content": "Resumo do dia"},
+		}}},
+		{Content: "Não consegui publicar no Slack: o canal não está conectado."},
+	}})
+	t.Cleanup(al.Close)
+	manager, err := channels.NewManager(&config.Config{}, msgBus, media.NewFileMediaStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	al.SetChannelManager(manager)
+	cronTool, err := tools.NewCronTool(
+		cron.NewCronService(filepath.Join(t.TempDir(), "cron.json"), nil),
+		al, msgBus, cfg.Agents.Defaults.Workspace, true, 0, cfg,
+	)
+	if err != nil {
+		t.Fatalf("NewCronTool: %v", err)
+	}
+	var job cron.CronJob
+	job.ID = "job-1"
+	job.Name = "Resumo diário"
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Message = "publique o resumo no Slack"
+
+	result, err := cronTool.ExecuteJobWithResult(context.Background(), cron.Execution{
+		Progress: nil, RunID: uuid.NewString(), Trigger: cron.Scheduled, Job: &job,
+	})
+
+	if result.Status != turnresult.Failed || err == nil ||
+		!strings.Contains(err.Error(), "slack:C0TEST") || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("run = %q, %v; want failed, naming the send that did not go out", result.Status, err)
 	}
 }

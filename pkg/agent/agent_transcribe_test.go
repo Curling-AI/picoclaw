@@ -42,9 +42,9 @@ func (m *countingChannelManager) SendPlaceholder(context.Context, string, string
 	return true
 }
 
-func (m *countingChannelManager) SendMessage(context.Context, bus.OutboundMessage) error {
+func (m *countingChannelManager) SendMessage(context.Context, bus.OutboundMessage) ([]string, error) {
 	m.messages++
-	return nil
+	return nil, nil
 }
 
 func storeAudio(t *testing.T, store media.MediaStore, filename, contentType string) string {

@@ -3158,7 +3158,7 @@ func TestSendMessage_Synchronous(t *testing.T) {
 		ReplyToMessageID: "msg-456",
 	})
 
-	err := m.SendMessage(context.Background(), msg)
+	_, err := m.SendMessage(context.Background(), msg)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -3175,18 +3175,59 @@ func TestSendMessage_Synchronous(t *testing.T) {
 	}
 }
 
+// A channel the assistant does not have is a route that does not exist, not a
+// refusal: the error says nothing was sent and names the channels there are,
+// so the agent does not guess another name. (seucaranguejo fork)
 func TestSendMessage_UnknownChannel(t *testing.T) {
 	m := newTestManager()
+	for _, name := range []string{"whatsapp_central", "grpc"} {
+		ch := &mockChannel{sendFn: func(context.Context, bus.OutboundMessage) error {
+			t.Fatal("sent through another channel")
+			return nil
+		}}
+		m.channels[name] = ch
+		m.workers[name] = &channelWorker{ch: ch, limiter: rate.NewLimiter(rate.Inf, 1)}
+	}
 
-	msg := testOutboundMessage(bus.OutboundMessage{
-		Channel: "nonexistent",
-		ChatID:  "123",
-		Content: "hello",
-	})
+	for _, send := range []func() error{
+		func() error {
+			_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+				Channel: "slack", ChatID: "C0TEST", Content: "hello",
+			}))
+			return err
+		},
+		func() error {
+			return m.SendMedia(context.Background(), bus.OutboundMediaMessage{Channel: "slack", ChatID: "C0TEST"})
+		},
+	} {
+		err := send()
+		if !errors.Is(err, ErrNotConnected) || errors.Is(err, ErrSendFailed) {
+			t.Fatalf("error = %v, want ErrNotConnected and not a refusal", err)
+		}
+		for _, want := range []string{`"slack"`, "nothing was sent", "grpc, whatsapp_central"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want it to say %q", err, want)
+			}
+		}
+	}
+}
 
-	err := m.SendMessage(context.Background(), msg)
-	if err == nil {
-		t.Fatal("expected error for unknown channel")
+// A post that may already be out does not go again. (seucaranguejo fork)
+func TestSendMessage_UnconfirmedIsNotRetried(t *testing.T) {
+	m := newTestManager()
+	calls := 0
+	ch := &mockChannel{sendFn: func(context.Context, bus.OutboundMessage) error {
+		calls++
+		return fmt.Errorf("timeout: %w", ErrUnconfirmed)
+	}}
+	m.channels["test"] = ch
+	m.workers["test"] = &channelWorker{ch: ch, limiter: rate.NewLimiter(rate.Inf, 1)}
+
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+		Channel: "test", ChatID: "123", Content: "hello",
+	}))
+	if !errors.Is(err, ErrUnconfirmed) || calls != 1 {
+		t.Fatalf("error = %v after %d sends, want ErrUnconfirmed after 1", err, calls)
 	}
 }
 
@@ -3205,7 +3246,7 @@ func TestSendMessage_NoWorker(t *testing.T) {
 		Content: "hello",
 	})
 
-	err := m.SendMessage(context.Background(), msg)
+	_, err := m.SendMessage(context.Background(), msg)
 	if err == nil {
 		t.Fatal("expected error when no worker exists")
 	}
@@ -3238,7 +3279,7 @@ func TestSendMessage_WithRetry(t *testing.T) {
 		Content: "retry me",
 	})
 
-	err := m.SendMessage(context.Background(), msg)
+	_, err := m.SendMessage(context.Background(), msg)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -3261,7 +3302,7 @@ func TestSendMessage_PermanentFailureIsReported(t *testing.T) {
 	m.channels["test"] = ch
 	m.workers["test"] = &channelWorker{ch: ch, limiter: rate.NewLimiter(rate.Inf, 1)}
 
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "test",
 		ChatID:  "123",
 		Content: "lembrete",
@@ -3291,7 +3332,7 @@ func TestSendMessage_StopsAtTheFirstRefusedPart(t *testing.T) {
 	m.channels["test"] = ch
 	m.workers["test"] = &channelWorker{ch: ch, limiter: rate.NewLimiter(rate.Inf, 1)}
 
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "test",
 		ChatID:  "123",
 		Content: "hello world again",
@@ -3329,7 +3370,7 @@ func TestSendMessage_ContextOnlyUsesContextAddressing(t *testing.T) {
 		Content: "hello",
 	})
 
-	if err := m.SendMessage(context.Background(), msg); err != nil {
+	if _, err := m.SendMessage(context.Background(), msg); err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
 	if len(received) != 1 {
@@ -3373,7 +3414,7 @@ func TestSendMessage_WithSplitting(t *testing.T) {
 		Content: "hello world",
 	})
 
-	err := m.SendMessage(context.Background(), msg)
+	_, err := m.SendMessage(context.Background(), msg)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -3439,10 +3480,10 @@ func TestSendMessage_PreservesOrdering(t *testing.T) {
 	m.workers["test"] = w
 
 	// Send two messages sequentially — they must arrive in order
-	_ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, _ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "test", ChatID: "1", Content: "first",
 	}))
-	_ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, _ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "test", ChatID: "1", Content: "second",
 	}))
 

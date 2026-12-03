@@ -45,7 +45,7 @@ func startedWorker(t *testing.T, m *Manager, name string, ch Channel) *channelWo
 
 func sendTextAndMedia(t *testing.T, m *Manager) {
 	t.Helper()
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "slack", ChatID: "C1", Content: "hi",
 	}))
 	if err != nil {
@@ -205,7 +205,7 @@ func TestRegisterChannelAfterUnregisterStartsNoWorker(t *testing.T) {
 	if _, ok := m.workers["slack"]; ok {
 		t.Fatal("a worker came back for slack")
 	}
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "slack", ChatID: "C1", Content: "hi",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "has no active worker") {
@@ -241,7 +241,7 @@ func TestRegisterChannelWhileTheWorkerSends(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range rounds {
-			_ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+			_, _ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 				Channel: "slack", ChatID: "C1", Content: "hi",
 			}))
 		}
@@ -258,7 +258,7 @@ func TestRegisterChannelWhileTheWorkerSends(t *testing.T) {
 
 	last := registered[len(registered)-1]
 	before, firstBefore := len(last.sentMessages), len(first.sentMessages)
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "slack", ChatID: "C1", Content: "after",
 	}))
 	if err != nil {
@@ -288,7 +288,7 @@ func TestRegisterChannelThatTakesOverSendMessageSplitsByItsLength(t *testing.T) 
 		maxLen: 5,
 	}})
 
-	err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
+	_, err := m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
 		Channel: "slack", ChatID: "C1", Content: "hello world",
 	}))
 	if err != nil {

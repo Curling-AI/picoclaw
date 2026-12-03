@@ -180,7 +180,7 @@ func registerSharedTools(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,
 				mediaParts []bus.MediaPart,
-			) error {
+			) ([]string, error) {
 				outboundCtx := bus.NewOutboundContext(channel, chatID, replyToMessageID)
 				outboundAgentID, outboundSessionKey, outboundScope := outboundTurnMetadata(
 					tools.ToolAgentID(ctx),
@@ -198,11 +198,11 @@ func registerSharedTools(
 						Parts:      mediaParts,
 					}
 					if al.channelManager != nil && channel != "" {
-						return al.channelManager.SendMedia(ctx, outboundMedia)
+						return nil, al.channelManager.SendMedia(ctx, outboundMedia)
 					}
 					pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer pubCancel()
-					return msgBus.PublishOutboundMedia(pubCtx, outboundMedia)
+					return nil, msgBus.PublishOutboundMedia(pubCtx, outboundMedia)
 				}
 				outboundMessage := bus.OutboundMessage{
 					Channel:          channel,
@@ -219,19 +219,28 @@ func registerSharedTools(
 				}
 				pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer pubCancel()
-				return msgBus.PublishOutbound(pubCtx, outboundMessage)
+				return nil, msgBus.PublishOutbound(pubCtx, outboundMessage)
 			}
 			messageTool.SetSendCallback(func(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,
 				mediaParts []bus.MediaPart,
-			) error {
-				if err := sendMessage(ctx, channel, chatID, content, replyToMessageID, mediaParts); err != nil {
-					return err
+			) ([]string, error) {
+				ids, err := sendMessage(ctx, channel, chatID, content, replyToMessageID, mediaParts)
+				if err != nil {
+					return nil, err
 				}
 				// (seucaranguejo fork — ver delivery_mirror.go)
 				al.mirrorDelivery(tools.ToolSessionKey(ctx), channel, chatID, deliveredText(content, mediaParts))
-				return nil
+				return ids, nil
+			})
+			// Read at each call: the channel manager arrives after the tools and
+			// a reload changes the channels. (seucaranguejo fork)
+			messageTool.SetChannelLister(func() []string {
+				if al.channelManager == nil {
+					return nil
+				}
+				return al.channelManager.GetEnabledChannels()
 			})
 			agent.Tools.Register(messageTool)
 		}

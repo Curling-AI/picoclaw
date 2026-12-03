@@ -2,27 +2,33 @@ package integrationtools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/h2non/filetype"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 )
 
+// SendCallbackWithContext delivers the message and returns the IDs the
+// platform gave it.
 type SendCallbackWithContext func(
 	ctx context.Context,
 	channel, chatID, content, replyToMessageID string,
 	mediaParts []bus.MediaPart,
-) error
+) ([]string, error)
 
 type messageMediaArg struct {
 	Path     string
@@ -36,6 +42,13 @@ type sentTarget struct {
 	ChatID  string
 }
 
+// failedSend is a send that failed and that no later send to the same chat
+// delivered. (seucaranguejo fork)
+type failedSend struct {
+	sentTarget
+	Err string
+}
+
 type MessageTool struct {
 	sendCallback      SendCallbackWithContext
 	workspace         string
@@ -46,13 +59,48 @@ type MessageTool struct {
 	localMediaEnabled bool
 	mu                sync.Mutex
 	sentTargets       map[string][]sentTarget
+	failedSends       map[string][]failedSend
+	listChannels      func() []string
 }
 
 func NewMessageTool() *MessageTool {
 	return &MessageTool{
 		sentTargets: make(map[string][]sentTarget),
+		failedSends: make(map[string][]failedSend),
 	}
 }
+
+// SetChannelLister gives the tool the channels it can send to, read each time
+// the schema is built. (seucaranguejo fork)
+func (t *MessageTool) SetChannelLister(list func() []string) {
+	t.listChannels = list
+}
+
+// channelDescription names the channels this assistant has: the fixed
+// examples made models send to channels that were not connected.
+// (seucaranguejo fork)
+func (t *MessageTool) channelDescription() string {
+	if t.listChannels == nil {
+		return "Optional: target channel (telegram, whatsapp, etc.)"
+	}
+	names := t.listChannels()
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "Optional: target channel. This assistant has no channel to send to; omit to answer in the current conversation." +
+			notListedIsNotConnected
+	}
+	return "Optional: target channel, one of: " + strings.Join(names, ", ") +
+		". No other channel exists; omit to answer in the current conversation." + notListedIsNotConnected
+}
+
+// A connector posts as the owner, so it is no stand-in for a channel this
+// assistant lacks. (seucaranguejo fork)
+const (
+	notListedIsNotConnected = " A Slack, Telegram or WhatsApp chat not listed here is not connected: a connector would" +
+		" post as the owner, which needs their explicit ask."
+	notConnectedAdvice = ". Do not send it through a connector instead: a connector posts under the owner's name." +
+		" Tell the owner it was not sent; they can connect the channel or ask you to post as themselves."
+)
 
 func (t *MessageTool) Name() string {
 	return "message"
@@ -73,7 +121,7 @@ func (t *MessageTool) Parameters() map[string]any {
 		},
 		"channel": map[string]any{
 			"type":        "string",
-			"description": "Optional: target channel (telegram, whatsapp, etc.)",
+			"description": t.channelDescription(),
 		},
 		"chat_id": map[string]any{
 			"type":        "string",
@@ -150,6 +198,43 @@ func (t *MessageTool) ResetSentInRound(sessionKey string) {
 	// Delete the key entirely to prevent unbounded map growth over time
 	// with many unique sessions. Truncating the slice keeps the key alive.
 	delete(t.sentTargets, sessionKey)
+	delete(t.failedSends, sessionKey)
+}
+
+// TakeUndelivered returns an error naming each send of the session that
+// failed and that no later send to the same chat delivered, and forgets them.
+// Nil when every send went out. (seucaranguejo fork)
+func (t *MessageTool) TakeUndelivered(sessionKey string) error {
+	t.mu.Lock()
+	failed := t.failedSends[sessionKey]
+	delete(t.failedSends, sessionKey)
+	t.mu.Unlock()
+	if len(failed) == 0 {
+		return nil
+	}
+	parts := make([]string, len(failed))
+	for i, f := range failed {
+		parts[i] = fmt.Sprintf("%s:%s (%s)", f.Channel, f.ChatID, f.Err)
+	}
+	return fmt.Errorf("message not delivered to %s", strings.Join(parts, "; "))
+}
+
+// recordSend keeps the session's failed sends: a failure replaces an earlier
+// one to the same chat, a delivery clears it. (seucaranguejo fork)
+func (t *MessageTool) recordSend(sessionKey string, target sentTarget, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	kept := slices.DeleteFunc(t.failedSends[sessionKey], func(f failedSend) bool { return f.sentTarget == target })
+	if err != nil {
+		kept = append(kept, failedSend{sentTarget: target, Err: err.Error()})
+	} else {
+		t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], target)
+	}
+	if len(kept) == 0 {
+		delete(t.failedSends, sessionKey)
+		return
+	}
+	t.failedSends[sessionKey] = kept
 }
 
 // HasSentInRound returns true if the message tool sent a message during the current round.
@@ -218,22 +303,22 @@ func (t *MessageTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		return &ToolResult{ForLLM: err.Error(), IsError: true, Err: err}
 	}
 
-	if err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts); err != nil {
-		return &ToolResult{
-			ForLLM:  fmt.Sprintf("sending message: %v", err),
-			IsError: true,
-			Err:     err,
+	ids, err := t.sendCallback(ctx, channel, chatID, content, replyToMessageID, parts)
+	t.recordSend(ToolSessionKey(ctx), sentTarget{Channel: channel, ChatID: chatID}, err)
+	if err != nil {
+		forLLM := fmt.Sprintf("sending message: %v", err)
+		if errors.Is(err, channels.ErrNotConnected) {
+			forLLM += notConnectedAdvice
 		}
+		return &ToolResult{ForLLM: forLLM, IsError: true, Err: err}
 	}
-
-	sessionKey := ToolSessionKey(ctx)
-	t.mu.Lock()
-	t.sentTargets[sessionKey] = append(t.sentTargets[sessionKey], sentTarget{Channel: channel, ChatID: chatID})
-	t.mu.Unlock()
 
 	status := fmt.Sprintf("Message sent to %s:%s", channel, chatID)
 	if len(parts) > 0 {
 		status = fmt.Sprintf("Message with %d media attachment(s) sent to %s:%s", len(parts), channel, chatID)
+	}
+	if len(ids) > 0 {
+		status += fmt.Sprintf(" (message id %s)", strings.Join(ids, ", "))
 	}
 
 	return &ToolResult{

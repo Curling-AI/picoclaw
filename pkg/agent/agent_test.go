@@ -85,8 +85,8 @@ func (m *recordingChannelManager) GetEnabledChannels() []string {
 
 func (m *recordingChannelManager) InvokeTypingStop(channel, chatID string) {}
 
-func (m *recordingChannelManager) SendMessage(ctx context.Context, msg bus.OutboundMessage) error {
-	return nil
+func (m *recordingChannelManager) SendMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, error) {
+	return nil, nil
 }
 
 func (m *recordingChannelManager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) error {
@@ -437,8 +437,8 @@ func TestPublishResponseIfNeeded_DismissesToolFeedbackWhenMessageToolAlreadySent
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
 		mediaParts []bus.MediaPart,
-	) error {
-		return nil
+	) ([]string, error) {
+		return nil, nil
 	})
 	defaultAgent.Tools.Register(mt)
 
