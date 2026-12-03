@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +33,10 @@ import (
 // errSlackServer is what slack-go returns for a 500 on a step of the upload.
 var errSlackServer = fmt.Errorf("CompleteUploadExternal: %w",
 	slacksdk.StatusCodeError{Code: http.StatusInternalServerError, Status: "500 Internal Server Error"})
+
+// errSlackUnreachable is a post that never reached Slack, the one the caption
+// is posted again after.
+var errSlackUnreachable = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 
 func slackRateLimited(retryAfter time.Duration) error {
 	return fmt.Errorf("CompleteUploadExternal: %w", &slacksdk.RateLimitedError{RetryAfter: retryAfter})
@@ -195,7 +200,7 @@ func TestSendMedia_RetriesOnlyTheCaption(t *testing.T) {
 			ch.postTextFn = func(ctx context.Context, channelID, threadTS, text string) error {
 				posts++
 				if posts <= tc.failures {
-					return errSlackServer
+					return errSlackUnreachable
 				}
 				return nil
 			}
@@ -220,6 +225,40 @@ func TestSendMedia_RetriesOnlyTheCaption(t *testing.T) {
 			assertErrorText(t, err, "slack send media: sent 2 of 2 files; "+
 				"posting the caption failed, not sent: the caption; "+
 				"the files sent are in the conversation, do not send them again: send failed")
+		})
+	}
+}
+
+// A caption Slack may have taken (a 500, a timeout) or refused is posted once:
+// posting it again could put it in the conversation twice. (seucaranguejo fork)
+func TestSendMedia_DoesNotPostACaptionSlackMayHaveTakenAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		stopped string
+	}{
+		{"server error", errSlackServer, "slack did not confirm the caption, it may have been posted"},
+		{"timeout", context.DeadlineExceeded, "slack did not confirm the caption, it may have been posted"},
+		{"refused", slacksdk.SlackErrorResponse{Err: "not_in_channel"}, "posting the caption failed, not sent: the caption"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch, waits := newRetryTestChannel(t)
+			a := storeMediaFile(t, ch.GetMediaStore(), "a.txt", "the files")
+			failingUploads(ch, func(string, int) error { return nil })
+			posts := 0
+			ch.postTextFn = func(context.Context, string, string, string) error {
+				posts++
+				return tc.err
+			}
+
+			err := sendParts(ch, context.Background(), a)
+
+			if posts != 1 {
+				t.Fatalf("caption posts = %d, want 1", posts)
+			}
+			assertWaits(t, waits)
+			assertErrorText(t, err, "slack send media: sent 1 of 1 files; "+tc.stopped+
+				"; the files sent are in the conversation, do not send them again: send failed")
 		})
 	}
 }
@@ -476,7 +515,8 @@ func TestManagerSendMedia_SendsNoFileTwice(t *testing.T) {
 			wantWaits:  []time.Duration{2 * time.Second},
 		},
 		{
-			name: "the caption keeps failing",
+			// A 500 may come after Slack posted it, so the caption is not posted again.
+			name: "the caption gets a 500",
 			fail: func(name string, try int) (int, string) {
 				if name == "caption" {
 					return http.StatusInternalServerError, ""
@@ -485,8 +525,19 @@ func TestManagerSendMedia_SendsNoFileTwice(t *testing.T) {
 			},
 			wantErr:    channels.ErrSendFailed,
 			wantShared: map[string]int{"a.txt": 1, "b.txt": 1},
-			wantTries:  map[string]int{"a.txt": 1, "b.txt": 1, "caption": 4},
-			wantWaits:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second},
+			wantTries:  map[string]int{"a.txt": 1, "b.txt": 1, "caption": 1},
+		},
+		{
+			name: "a rate limit on the caption, then it goes",
+			fail: func(name string, try int) (int, string) {
+				if name == "caption" && try == 1 {
+					return http.StatusTooManyRequests, "2"
+				}
+				return 0, ""
+			},
+			wantShared: map[string]int{"a.txt": 1, "b.txt": 1, "caption": 1},
+			wantTries:  map[string]int{"a.txt": 1, "b.txt": 1, "caption": 2},
+			wantWaits:  []time.Duration{2 * time.Second},
 		},
 		{
 			name: "nothing up yet, the manager retries",
