@@ -220,17 +220,26 @@ func TestSendMedia_RetriesOnlyTheCaption(t *testing.T) {
 				}
 				return
 			}
-			assertNotSent(t, err, "sent 2 of 2 files", "posting the caption failed, not sent: the caption",
-				"do not send them again")
+			assertNotSent(
+				t,
+				err,
+				"sent 2 of 2 files",
+				"posting the caption failed",
+				"connection refused",
+				"not sent: the caption",
+				"do not send them again",
+			)
 			assertErrorText(t, err, "slack send media: sent 2 of 2 files; "+
-				"posting the caption failed, not sent: the caption; "+
+				"posting the caption failed (slack send: temporary failure: dial tcp: connection refused), "+
+				"not sent: the caption; "+
 				"the files sent are in the conversation, do not send them again: send failed")
 		})
 	}
 }
 
 // A caption Slack may have taken (a 500, a timeout) or refused is posted once:
-// posting it again could put it in the conversation twice. (seucaranguejo fork)
+// posting it again could put it in the conversation twice. A refusal keeps
+// Slack's reason, so the assistant can tell why. (seucaranguejo fork)
 func TestSendMedia_DoesNotPostACaptionSlackMayHaveTakenAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -239,7 +248,11 @@ func TestSendMedia_DoesNotPostACaptionSlackMayHaveTakenAgain(t *testing.T) {
 	}{
 		{"server error", errSlackServer, "slack did not confirm the caption, it may have been posted"},
 		{"timeout", context.DeadlineExceeded, "slack did not confirm the caption, it may have been posted"},
-		{"refused", slacksdk.SlackErrorResponse{Err: "not_in_channel"}, "posting the caption failed, not sent: the caption"},
+		{
+			"refused",
+			slacksdk.SlackErrorResponse{Err: "not_in_channel"},
+			"posting the caption failed (slack refused the message: send failed: not_in_channel), not sent: the caption",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ch, waits := newRetryTestChannel(t)

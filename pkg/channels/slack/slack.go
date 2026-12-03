@@ -352,7 +352,9 @@ func (c *SlackChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessa
 			logger.ErrorCF("slack", "Failed to post media caption", map[string]any{
 				"error": err.Error(),
 			})
-			stopped := "posting the caption failed, not sent: the caption"
+			// Slack's reason goes in the text, not as a wrapped error, so the send
+			// stays a permanent failure (ErrSendFailed). (seucaranguejo fork)
+			stopped := fmt.Sprintf("posting the caption failed (%v), not sent: the caption", err)
 			if errors.Is(err, channels.ErrUnconfirmed) {
 				stopped = "slack did not confirm the caption, it may have been posted"
 			}
