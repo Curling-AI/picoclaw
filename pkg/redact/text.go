@@ -6,8 +6,11 @@ import (
 	"strings"
 )
 
-// A shell word: bare characters and quoted runs, glued (`admin:'hunter 2'`).
-const shellWord = `(?:[^\s'"]|'[^']*'|"[^"]*")+`
+// A shell word: bare characters, escapes and quoted runs, glued
+// (`admin:'hunter 2'`, `"{\"key\": \"a b\"}"`). A double-quoted run keeps its
+// escaped quotes, as the shell reads it; `\"…\"` is the same run inside a JSON
+// string, as a log line carries it.
+const shellWord = `(?:"(?:[^"\\]|\\.)*"|\\"[^"]*\\"|'[^']*'|\\.|[^\s'"\\])+`
 
 var (
 	// A PEM private key, through its END line or, cut short, through the

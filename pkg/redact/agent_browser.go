@@ -232,16 +232,57 @@ func (m *abMasker) lineOf(at int) *shLine {
 // trailing backslash, or after a trailing `|`, `|&`, `&&` or `||`, which wait
 // for the command that follows, blank lines in between.
 func continuedTo(text string) (int, bool) {
-	if strings.HasSuffix(text, "\\") {
+	if escapesLast(text) {
 		return len(text) - 1, true
 	}
-	line := strings.TrimRight(text, " \t\r\n")
-	for _, op := range []string{"|&", "&&", "|"} {
-		if rest, found := strings.CutSuffix(line, op); found {
-			return len(line), !strings.HasSuffix(rest, "\\") // an escaped operator is a word
+	for {
+		text = strings.TrimRight(text, " \t\r\n")
+		start := strings.LastIndexByte(text, '\n') + 1
+		line := strings.TrimRight(withoutComment(text[start:]), " \t\r")
+		if line == "" && start > 0 {
+			text = text[:start] // a comment-only line: the shell reads on past it
+			continue
+		}
+		for _, op := range []string{"|&", "&&", "|"} {
+			if rest, found := strings.CutSuffix(line, op); found {
+				return start + len(line), !escapesLast(rest) // an escaped operator is a word
+			}
+		}
+		return start + len(line), false
+	}
+}
+
+// escapesLast says whether text ends in a backslash that escapes what comes
+// next: an odd run of them, since `\\` is a literal backslash.
+func escapesLast(text string) bool {
+	n := len(text) - len(strings.TrimRight(text, "\\"))
+	return n%2 == 1
+}
+
+// withoutComment cuts a shell comment off line: a # that starts a word outside
+// quotes, as in `printf x | # pipe`.
+func withoutComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '#' && (i == 0 || strings.IndexByte(" \t;|&()", line[i-1]) >= 0):
+			return line[:i]
 		}
 	}
-	return len(line), false
+	return line
 }
 
 // abHead finds the subcommand among the words after the program, past the
@@ -566,6 +607,14 @@ func (lx *shLexer) next() (shToken, bool) {
 			lx.i++
 		} else if strings.HasPrefix(lx.s[lx.i:lx.end], "\\\n") {
 			lx.i += 2 // a line continuation
+		} else if lx.s[lx.i] == '#' && !lx.jsonQuotes {
+			// A # that starts a word opens a comment, up to the newline, which
+			// does not end a line that waits for a command (`printf x | # pipe`).
+			if nl := strings.IndexByte(lx.s[lx.i:lx.end], '\n'); nl >= 0 {
+				lx.i += nl
+			} else {
+				lx.i = lx.end
+			}
 		} else {
 			break
 		}

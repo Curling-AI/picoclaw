@@ -185,6 +185,18 @@ func TestText_MasksCredentials(t *testing.T) {
 			secret: "ter2",
 		},
 		{
+			name:   "password flag with an escaped quote and a space",
+			in:     `tool login --password "pa\"ss hunter2"`,
+			want:   `tool login --password [REDACTED]`,
+			secret: "hunter2",
+		},
+		{
+			name:   "password flag with an escaped space",
+			in:     `tool login --password a\ hunter2 next`,
+			want:   `tool login --password [REDACTED] next`,
+			secret: "hunter2",
+		},
+		{
 			name:   "JSON escaped inside a string",
 			in:     `{"command":"curl -d '{\"senha\":\"hunter2\"}' https://x"}`,
 			want:   `{"command":"curl -d '{\"senha\":\"[REDACTED]\"}' https://x"}`,
@@ -330,6 +342,22 @@ func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
 			"printf %s done &\nagent-browser auth save x --password-stdin",
 			"printf %s done &\nagent-browser auth save [REDACTED]",
 		},
+		// A comment after the operator does not end the line, and `\\|` is a
+		// literal backslash before a real pipe. A # that starts a word is a
+		// comment, so the | after it is no pipe.
+		{
+			"printf %s hunter2 | # pipe\nagent-browser auth save x --password-stdin",
+			"printf [REDACTED] | # pipe\nagent-browser auth save [REDACTED]",
+		},
+		{
+			"printf %s hunter2 \\\\|\nagent-browser auth save x --password-stdin",
+			"printf [REDACTED]|\nagent-browser auth save [REDACTED]",
+		},
+		{
+			"echo done # not a pipe |\nagent-browser auth save x --password-stdin",
+			"echo done # not a pipe |\nagent-browser auth save [REDACTED]",
+		},
+		{"agent-browser fill @e1 hunter2 # note", "agent-browser fill @e1 [REDACTED]"},
 		// The headers flags carry an Authorization or a Cookie, before or after
 		// the subcommand.
 		{
@@ -347,6 +375,15 @@ func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
 		{
 			`agent-browser --cdp-headers "{\"X-Sid\": \"hunter2\"}" get url`,
 			`agent-browser --cdp-headers [REDACTED] get url`,
+		},
+		// A double-quoted value keeps its escaped quotes, spaces and all.
+		{
+			`agent-browser open https://api.x.com --headers "{\"X-Api-Key\": \"abc hunter2\"}"`,
+			`agent-browser open https://api.x.com --headers [REDACTED]`,
+		},
+		{
+			`agent-browser --headers "{\"X-Api-Key\": \"abc hunter2\"}" open https://api.x.com`,
+			`agent-browser --headers [REDACTED] open https://api.x.com`,
 		},
 	}
 	for _, tt := range tests {
