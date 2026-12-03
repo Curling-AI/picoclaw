@@ -38,6 +38,10 @@ var (
 		`((?:curl|wget)\b[^\n|;&]*?\s(?:-b\s*|--cookie(?:\s+|=)))(` + shellWord + `)`)
 	// `--password x`, `--password=x`, `--pass x`, `--passwd=x`.
 	passwordFlagRe = regexp.MustCompile(`(?i)(--pass(?:word|wd)?(?:=|\s+))(` + shellWord + `)`)
+	// `agent-browser --headers '{...}'` and `--cdp-headers={...}`: the HTTP
+	// headers sent with each request, an Authorization or a Cookie among them,
+	// before or after the subcommand.
+	headersFlagRe = regexp.MustCompile(`(?i)(--(?:cdp-)?headers(?:=|\s+))(` + shellWord + `)`)
 	// `mysql -phunter2` (glued: a bare `-p` prompts) and `sshpass -p hunter2`.
 	mysqlPasswordRe = regexp.MustCompile(
 		`((?:mysql|mariadb|mysqldump|mysqladmin)\b[^\n|;&]*?\s-p)(` + shellWord + `)`)
@@ -114,6 +118,7 @@ var textRules = []textRule{
 		func(s string) string { return maskTail(httpCookieRe, maskCredentialWord(httpUserRe, s)) },
 	},
 	{[]string{"--pass"}, maskTailOf(passwordFlagRe)},
+	{[]string{"--headers", "--cdp-headers"}, maskTailOf(headersFlagRe)},
 	{[]string{"mysql", "mariadb"}, maskTailOf(mysqlPasswordRe)},
 	{[]string{"sshpass"}, maskTailOf(sshpassRe)},
 	{[]string{"agent-browser"}, maskAgentBrowser},

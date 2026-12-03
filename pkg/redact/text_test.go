@@ -316,6 +316,38 @@ func TestText_MasksWhatAgentBrowserTypes(t *testing.T) {
 			`printf %s hunter2 | "$HOME/bin/agent-browser" auth login x`,
 			`printf [REDACTED] | "$HOME/bin/agent-browser" auth login [REDACTED]`,
 		},
+		// A line ending in |, |&, && or || goes on to the next one.
+		{
+			"printf %s hunter2 |\n  agent-browser auth save x --password-stdin",
+			"printf [REDACTED] |\n  agent-browser auth save [REDACTED]",
+		},
+		{"printf %s hunter2 |\nagent-browser eval --stdin", "printf [REDACTED] |\nagent-browser eval [REDACTED]"},
+		{
+			"cat creds.txt |& \n  tr -d hunter2 |\n\n  agent-browser auth login x",
+			"cat [REDACTED] |& \n  tr [REDACTED] |\n\n  agent-browser auth login [REDACTED]",
+		},
+		{
+			"printf %s done &\nagent-browser auth save x --password-stdin",
+			"printf %s done &\nagent-browser auth save [REDACTED]",
+		},
+		// The headers flags carry an Authorization or a Cookie, before or after
+		// the subcommand.
+		{
+			`agent-browser --headers '{"X-Auth":"hunter2"}' open https://x.com`,
+			`agent-browser --headers [REDACTED] open https://x.com`,
+		},
+		{
+			`agent-browser open api.example.com --headers '{"X-Auth": "hunter2"}' && agent-browser snapshot -i`,
+			`agent-browser open api.example.com --headers [REDACTED] && agent-browser snapshot -i`,
+		},
+		{
+			`agent-browser --cdp-headers='{"X-Sid":"hunter2"}' snapshot -i`,
+			`agent-browser --cdp-headers=[REDACTED] snapshot -i`,
+		},
+		{
+			`agent-browser --cdp-headers "{\"X-Sid\": \"hunter2\"}" get url`,
+			`agent-browser --cdp-headers [REDACTED] get url`,
+		},
 	}
 	for _, tt := range tests {
 		if got := Text(tt.in); got != tt.want || strings.Contains(got, "hunter") {

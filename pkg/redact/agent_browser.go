@@ -11,7 +11,9 @@ import (
 // is the browser tool's: the global flags and the subcommand stay, the
 // arguments stay only after a subcommand in safeBrowserCommands, and after any
 // other one they are masked to the end of the command. A batch stays only when
-// every command in it is in that list. What a masked command reads from stdin
+// every command in it is in that list. The values of `--headers` and
+// `--cdp-headers` go wherever they stand, through headersFlagRe in text.go.
+// What a masked command reads from stdin
 // is masked too: the here-documents opened on its line and the arguments of the
 // commands piped into it. Where a command ends depends on its quotes and
 // escapes, so it is read with a small shell lexer rather than a regex.
@@ -202,7 +204,8 @@ func (m *abMasker) maskStdin(at, prog int, lx *shLexer, lineEnded bool) {
 }
 
 // lineOf returns the command line holding at, lexed once for every masked
-// command on it. A line continued by a trailing backslash is one line.
+// command on it. A line the shell reads on past its end (continuedTo) is one
+// line with the next.
 func (m *abMasker) lineOf(at int) *shLine {
 	for i := at; i > m.seen; {
 		nl := strings.LastIndexByte(m.s[m.seen:i], '\n')
@@ -210,17 +213,35 @@ func (m *abMasker) lineOf(at int) *shLine {
 			break
 		}
 		nl += m.seen
-		if nl == 0 || m.s[nl-1] != '\\' {
+		end, goesOn := continuedTo(m.s[:nl])
+		if !goesOn {
 			m.start = nl + 1
 			break
 		}
-		i = nl - 1
+		i = end
 	}
 	m.seen = at
 	if m.line == nil || m.line.start != m.start {
 		m.line = readLine(m.s, m.start)
 	}
 	return m.line
+}
+
+// continuedTo says whether the shell reads the command line that ends text on
+// past the newline after it, and where that line's own text ends: after a
+// trailing backslash, or after a trailing `|`, `|&`, `&&` or `||`, which wait
+// for the command that follows, blank lines in between.
+func continuedTo(text string) (int, bool) {
+	if strings.HasSuffix(text, "\\") {
+		return len(text) - 1, true
+	}
+	line := strings.TrimRight(text, " \t\r\n")
+	for _, op := range []string{"|&", "&&", "|"} {
+		if rest, found := strings.CutSuffix(line, op); found {
+			return len(line), !strings.HasSuffix(rest, "\\") // an escaped operator is a word
+		}
+	}
+	return len(line), false
 }
 
 // abHead finds the subcommand among the words after the program, past the
@@ -436,13 +457,28 @@ func readLine(s string, start int) *shLine {
 	ln := &shLine{start: start, tokens: nil, quoted: nil, heredocs: nil, floor: 0}
 	for {
 		t, ok := lx.next()
-		if !ok || t.op == "\n" {
+		if !ok || t.op == "\n" && !ln.waitsForCommand() {
 			break
 		}
-		ln.tokens = append(ln.tokens, t)
+		if t.op != "\n" {
+			ln.tokens = append(ln.tokens, t)
+		}
 	}
 	ln.quoted, ln.heredocs = lx.quoted, lx.heredocs
 	return ln
+}
+
+// waitsForCommand says whether the line read so far ends in an operator that
+// the shell reads past a newline for the command after it.
+func (ln *shLine) waitsForCommand() bool {
+	if len(ln.tokens) == 0 {
+		return false
+	}
+	switch ln.tokens[len(ln.tokens)-1].op {
+	case "|", "|&", "&&", "||":
+		return true
+	}
+	return false
 }
 
 // quotedAround says whether the program word s[at:prog] sits inside quoted
