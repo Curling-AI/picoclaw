@@ -977,3 +977,56 @@ func TestHoldReleaseSharesTheReleaseWhileItIsAhead(t *testing.T) {
 		t.Errorf("calendar held until %s, want gmail's release (%s)", second.Sub(now), first.Sub(now))
 	}
 }
+
+// ToolsListRetryAt tells a caller how long a server turned away by the quota
+// stays without tools: the end of its hold, or now once it is back on the
+// transient pace. A server that never was turned away, or that connected
+// since, has nothing to wait for (MST-683).
+func TestToolsListRetryAtFollowsTheHoldUntilTheServerConnects(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	setToolsListRetryHold(t, time.Minute, time.Millisecond)
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	failure := toolsListRejection()
+	connectServerFunc = func(_ context.Context, name string, cfg config.MCPServerConfig) (*ServerConnection, error) {
+		if failure != nil {
+			return nil, failure
+		}
+		return &ServerConnection{Name: name, Config: cfg}, nil
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	now := time.Now()
+
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", now); turnedAway {
+		t.Fatal("a server never connected reads as turned away")
+	}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.Equal(now) {
+		t.Fatalf("before the hold is drawn: (%v, %v), want now, turned away", at.Sub(now), turnedAway)
+	}
+	release, _ := mgr.holdRelease("gmail", now)
+	if !release.After(now) {
+		t.Fatalf("reading the retry drew no hold: release %v", release.Sub(now))
+	}
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now.Add(time.Second)); !turnedAway || !at.Equal(release) {
+		t.Errorf("during the hold: (%v, %v), want the release", at.Sub(now), turnedAway)
+	}
+	after := release.Add(time.Second)
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", after); !turnedAway || !at.Equal(after) {
+		t.Errorf("after the hold: (%v, %v), want now on the transient pace", at.Sub(after), turnedAway)
+	}
+
+	failure = nil
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", after); turnedAway {
+		t.Error("a connected server still reads as turned away")
+	}
+
+	failure = initializeRejection()
+	_ = mgr.ConnectServer(context.Background(), "calendar", cfg)
+	if _, turnedAway := mgr.ToolsListRetryAt("calendar", now); turnedAway {
+		t.Error("a server refused at initialize reads as turned away by the quota")
+	}
+}

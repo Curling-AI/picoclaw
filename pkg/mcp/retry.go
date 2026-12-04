@@ -88,6 +88,23 @@ func (m *Manager) holdRelease(name string, now time.Time) (time.Time, bool) {
 	return m.listReleaseAt, true
 }
 
+// ToolsListRetryAt reports whether name's tools/list was turned away by the
+// transport and is waiting to be retried, and from when: the end of its hold,
+// or now once it is on the transient pace. It only reads, so it never draws a
+// hold. A server that connected, or that failed any other way, reports false:
+// there is no quota to wait out (MST-683).
+func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.listTurnedAway[name] {
+		return time.Time{}, false
+	}
+	if until, ok := m.listHeldUntil[name]; ok && until.After(now) {
+		return until, true
+	}
+	return now, true
+}
+
 // codeRejectedByTransport is the JSON-RPC code the SDK puts on a request its
 // HTTP transport could not get answered: an HTTP 429/5xx, or no response.
 const codeRejectedByTransport = -32005
