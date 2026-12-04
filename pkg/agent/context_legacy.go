@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +98,7 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			)
 		}
 	case ContextCompressReasonSummarize:
-		m.maybeSummarize(ctx, req.SessionKey, req.Budget)
+		m.maybeSummarize(ctx, req.SessionKey, req.Budget, req.fork)
 	}
 	return nil
 }
@@ -129,7 +131,12 @@ func (m *legacyContextManager) Clear(ctx context.Context, sessionKey string) err
 // maybeSummarize triggers summarization if the session history exceeds thresholds.
 // It runs asynchronously in a goroutine. budget is the window the turn's model
 // measured (see calibratedWindow); zero means the agent's nominal window.
-func (m *legacyContextManager) maybeSummarize(ctx context.Context, sessionKey string, budget int) {
+func (m *legacyContextManager) maybeSummarize(
+	ctx context.Context,
+	sessionKey string,
+	budget int,
+	fork *compactionFork,
+) {
 	agent := m.al.registry.GetDefaultAgent()
 	if agent == nil {
 		return
@@ -165,7 +172,7 @@ func (m *legacyContextManager) maybeSummarize(ctx context.Context, sessionKey st
 					}
 				}()
 				logger.Debug("Memory threshold reached. Optimizing conversation history...")
-				m.summarizeSession(taskCtx, agent, sessionKey)
+				m.summarizeSession(taskCtx, agent, sessionKey, fork)
 			}()
 		}
 	}
@@ -269,8 +276,19 @@ func (m *legacyContextManager) forceCompressionContext(
 	}, true, nil
 }
 
-func (m *legacyContextManager) summarizeSession(ctx context.Context, agent *AgentInstance, sessionKey string) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+func (m *legacyContextManager) summarizeSession(
+	ctx context.Context,
+	agent *AgentInstance,
+	sessionKey string,
+	fork *compactionFork,
+) {
+	timeout := summarizeTimeout
+	if fork != nil {
+		// The fork has a budget of its own, so a slow one leaves the fallback
+		// all of summarizeTimeout.
+		timeout += forkSummaryTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	view, err := readContentCompactionView(ctx, agent, sessionKey)
@@ -323,7 +341,9 @@ func (m *legacyContextManager) summarizeSession(ctx context.Context, agent *Agen
 	)
 
 	var finalSummary string
-	if len(validMessages) > maxSummarizationMessages {
+	if forked := m.summarizeFork(ctx, agent, sessionKey, fork); forked != "" {
+		finalSummary, omitted = forked, false
+	} else if len(validMessages) > maxSummarizationMessages {
 		mid := len(validMessages) / 2
 		mid = m.findNearestUserMessage(validMessages, mid)
 
@@ -396,6 +416,87 @@ func (m *legacyContextManager) summarizeSession(ctx context.Context, agent *Agen
 	}
 }
 
+const (
+	summarizeTimeout   = 120 * time.Second
+	forkSummaryTimeout = 120 * time.Second
+)
+
+// compactionPrompt closes the turn's own request: a new user message after the
+// whole conversation, so everything before it is read from the prompt cache.
+// The sections keep the concrete details a continuation needs. (seucaranguejo fork)
+const compactionPrompt = "Write a detailed summary of our conversation so far. It will replace the conversation history, " +
+	"so you can keep helping me without losing context. Use these sections:\n" +
+	"1. My requests and intent: everything I asked for, in detail.\n" +
+	"2. Key facts and results: concrete details found or produced (names, ids, numbers, dates, paths, " +
+	"links, values from tool results) that may be needed later.\n" +
+	"3. Decisions and preferences: what was decided, and my preferences and constraints.\n" +
+	"4. Errors and fixes: what went wrong and how it was solved.\n" +
+	"5. State of each task: for every task or project discussed, what is done, what is pending, " +
+	"and any commitment you made.\n" +
+	"6. Current work: what we were doing right before this summary.\n" +
+	"7. Next step: what I expect next, if anything.\n" +
+	"Be thorough with concrete details: do not drop numbers, names or ids. " +
+	"Do not call any tool and do not continue the task: reply only with the summary."
+
+// summarizeFork resends the turn's last request with compactionPrompt
+// appended. It returns "" when there is no request or the call gives no usable
+// summary (an error, an empty reply, a tool call), and the caller falls back to
+// summarizeBatch. (seucaranguejo fork)
+func (m *legacyContextManager) summarizeFork(
+	ctx context.Context,
+	agent *AgentInstance,
+	sessionKey string,
+	fork *compactionFork,
+) string {
+	if fork == nil || fork.provider == nil {
+		return ""
+	}
+	messages := slices.Concat(fork.messages, []providers.Message{
+		fork.reply,
+		{Role: "user", Content: compactionPrompt},
+	})
+	if estimateCallTokens(messages, fork.tools, agent.MaxTokens) > agent.ContextWindow {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, forkSummaryTimeout)
+	defer cancel()
+
+	options := maps.Clone(fork.options)
+	if options == nil {
+		options = map[string]any{}
+	}
+	// Same body as the turn's call but for these: the cache key stays.
+	options[llmRequestIDOption] = newLLMRequestID()
+	options["temperature"] = summaryTemperature
+
+	resp, err := func() (*providers.LLMResponse, error) {
+		m.al.activeRequestsInc()
+		defer m.al.activeRequestsDec()
+		return fork.provider.Chat(ctx, messages, fork.tools, fork.model, options)
+	}()
+	if err == nil {
+		notifyBackgroundLLM(ctx, m.al, "summarize", fork.model, resp)
+	}
+	switch {
+	case err != nil:
+		logger.WarnCF("agent", "Cached summary failed; summarizing the old way",
+			map[string]any{"session_key": sessionKey, "error": err.Error()})
+	case resp == nil || len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "":
+		logger.WarnCF("agent", "Cached summary gave no summary; summarizing the old way",
+			map[string]any{"session_key": sessionKey, "tool_calls": resp != nil && len(resp.ToolCalls) > 0})
+	default:
+		if resp.Usage != nil {
+			logger.InfoCF("agent", "Cached summary", map[string]any{
+				"session_key":   sessionKey,
+				"prompt_tokens": resp.Usage.PromptTokens,
+				"cached_tokens": resp.Usage.CachedPromptTokens,
+			})
+		}
+		return strings.TrimSpace(resp.Content)
+	}
+	return ""
+}
+
 func (m *legacyContextManager) findNearestUserMessage(messages []providers.Message, mid int) int {
 	originalMid := mid
 
@@ -419,6 +520,8 @@ func (m *legacyContextManager) findNearestUserMessage(messages []providers.Messa
 	return originalMid
 }
 
+const summaryTemperature = 0.3
+
 func (m *legacyContextManager) retryLLMCall(
 	ctx context.Context,
 	agent *AgentInstance,
@@ -426,8 +529,6 @@ func (m *legacyContextManager) retryLLMCall(
 	prompt string,
 	maxRetries int,
 ) (*providers.LLMResponse, error) {
-	const llmTemperature = 0.3
-
 	var resp *providers.LLMResponse
 	var err error
 
@@ -442,7 +543,7 @@ func (m *legacyContextManager) retryLLMCall(
 				agent.Model,
 				map[string]any{
 					"max_tokens":       agent.MaxTokens,
-					"temperature":      llmTemperature,
+					"temperature":      summaryTemperature,
 					"prompt_cache_key": promptCacheKeyForSession(sessionKey, "summarize"),
 				},
 			)

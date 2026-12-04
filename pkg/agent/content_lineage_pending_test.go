@@ -108,7 +108,7 @@ func TestContentLineagePendingStopsSummaryWorkBeforeProvider(t *testing.T) {
 			agent.Provider, agent.KeepLastMessages = provider, 2
 			manager := al.contextManager.(*legacyContextManager)
 			if mode == "summarize" {
-				manager.summarizeSession(context.Background(), agent, key)
+				manager.summarizeSession(context.Background(), agent, key, nil)
 			} else {
 				_, changed, compactErr := manager.forceCompressionContext(t.Context(), key, 0)
 				if changed || !errors.Is(compactErr, memory.ErrContentLineagePending) {
@@ -153,7 +153,7 @@ func TestContentLineageOverdueArchiveDoesNotStopSummaryWork(t *testing.T) {
 			agent.Provider, agent.KeepLastMessages = provider, 2
 			manager := al.contextManager.(*legacyContextManager)
 			if mode == "summarize" {
-				manager.summarizeSession(context.Background(), agent, key)
+				manager.summarizeSession(context.Background(), agent, key, nil)
 			} else if _, changed, compactErr := manager.forceCompressionContext(t.Context(), key, 0); !changed ||
 				compactErr != nil {
 				t.Fatal("overdue archive still blocked force compression", changed, compactErr)
@@ -199,7 +199,7 @@ func TestContentLineageSummaryResumesAfterQualifiedArchive(t *testing.T) {
 	agent := al.registry.GetDefaultAgent()
 	provider := &contentSummaryCountingProvider{}
 	agent.Provider, agent.KeepLastMessages = provider, 2
-	al.contextManager.(*legacyContextManager).summarizeSession(context.Background(), agent, key)
+	al.contextManager.(*legacyContextManager).summarizeSession(context.Background(), agent, key, nil)
 	if provider.calls == 0 {
 		t.Fatal("qualified archive left future summarization permanently disabled")
 	}

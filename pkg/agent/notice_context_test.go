@@ -64,7 +64,7 @@ func TestSummaryLeavesTheNoticeOut(t *testing.T) {
 	agent.KeepLastMessages = 4
 	sessions.SetHistory(mirrorChatSession, noticeTurn())
 
-	(&legacyContextManager{al: al}).summarizeSession(context.Background(), agent, mirrorChatSession)
+	(&legacyContextManager{al: al}).summarizeSession(context.Background(), agent, mirrorChatSession, nil)
 
 	if !provider.carried("Q1") {
 		t.Fatal("the summary did not read the turn before the notice — the check below would be vacuous")

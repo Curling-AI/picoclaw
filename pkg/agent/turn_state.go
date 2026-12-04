@@ -265,6 +265,9 @@ type turnExecution struct {
 	gracefulTerminal          bool
 	useNativeSearch           bool
 	ownedProviders            []providers.LLMProvider
+	// historyTrimmed: a call of this turn left out stored history to fit the
+	// window, so a summary of the call would not cover it. (seucaranguejo fork)
+	historyTrimmed bool
 
 	// Phase tracking
 	phase LLMPhase

@@ -69,6 +69,23 @@ type CompactRequest struct {
 	// steering messages and subturn results also start "turns" for the
 	// legacy cut, which would otherwise land inside it. (seucaranguejo fork)
 	ProtectedTail int
+	// fork is the turn's last LLM request and its reply, for the post-turn
+	// summary to resend; nil leaves the summary to summarizeBatch.
+	// (seucaranguejo fork)
+	fork *compactionFork
+}
+
+// compactionFork is a turn's last LLM request plus the reply it produced. The
+// summary resends it with the summary request appended, so the provider reads
+// the conversation from the prompt cache (same model, messages, tools and
+// cache key) instead of a fresh prompt. (seucaranguejo fork)
+type compactionFork struct {
+	provider providers.LLMProvider
+	model    string
+	messages []providers.Message
+	reply    providers.Message
+	tools    []providers.ToolDefinition
+	options  map[string]any
 }
 
 // IngestRequest is the input to Ingest.

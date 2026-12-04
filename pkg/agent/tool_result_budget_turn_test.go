@@ -62,6 +62,10 @@ func (t *bigOutputTool) Execute(ctx context.Context, _ map[string]any) *tools.To
 
 // windowedToolProvider asks for big_output toolRounds times, then answers.
 // Like the gateway, it rejects any call estimated above window.
+// noPostTurnSummary, as KeepLastMessages, keeps the post-turn summary from
+// cutting the history a test then reads.
+const noPostTurnSummary = 1000
+
 type windowedToolProvider struct {
 	mu         sync.Mutex
 	window     int
@@ -73,7 +77,7 @@ type windowedToolProvider struct {
 type windowedCall struct {
 	tokens   int
 	rejected bool
-	turn     bool // carries tool definitions: a call of the turn, not a summary
+	turn     bool // carries tool definitions and is not the cached summary: a call of the turn
 	content  string
 }
 
@@ -86,7 +90,10 @@ func (p *windowedToolProvider) Chat(
 ) (*providers.LLMResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	call := windowedCall{tokens: EstimateToolDefsTokens(toolDefs), turn: len(toolDefs) > 0}
+	call := windowedCall{
+		tokens: EstimateToolDefsTokens(toolDefs),
+		turn:   len(toolDefs) > 0 && messages[len(messages)-1].Content != compactionPrompt,
+	}
 	if maxTokens, ok := opts["max_tokens"].(int); ok {
 		call.tokens += maxTokens
 	}
@@ -374,6 +381,8 @@ func TestContextRetry_DoesNotCompactWhenOnlyTheActiveTurnOverflows(t *testing.T)
 			cfg.Tools.MaxResultChars = 10_000_000
 			turn := newWindowedTurn(t, cfg, &bigOutputTool{size: 200_000}, 20_000)
 			const session = "sk_v1_guard"
+			// The post-turn summary would fold the earlier turn away: off here.
+			turn.agent.KeepLastMessages = noPostTurnSummary
 			if earlierTurn {
 				turn.run(t, session, "earlier question")
 			}

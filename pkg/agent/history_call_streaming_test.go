@@ -164,6 +164,7 @@ func TestHistoryCallContextRetryPreservesTheActiveTurn(t *testing.T) {
 			base := provider.turnCalls()[0].tokens
 			provider.window = base + 20_000
 			instance.ContextWindow = base + 20_000
+			instance.KeepLastMessages = noPostTurnSummary
 			opts.NoHistory = false
 			if earlier {
 				opts.UserMessage = "earlier question"
