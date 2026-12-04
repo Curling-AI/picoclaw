@@ -912,6 +912,7 @@ func (p *Pipeline) CallLLM(
 			exec.messages = buildMessages(trimmedStableHistory)
 			exec.currentTurnStart = len(exec.messages) - len(callTail)
 			if dropped := originalHistoryCount - len(exec.history); dropped > 0 {
+				exec.historyTrimmed = true
 				logger.WarnCF("agent", "Trimmed rebuilt history after context retry compaction", map[string]any{
 					"session_key":     ts.sessionKey,
 					"retry":           retry,

@@ -76,6 +76,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	// A turn stopped during setup makes no call: fitting one would only hold
 	// the session through more prompt builds.
+	historyTrimmed := false
 	if !ts.opts.NoHistory && ctx.Err() == nil {
 		toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
 		window := ts.agent.calibratedWindow(expectedTurnModel(ts), ts.agent.ContextWindow, ts.agent.MaxTokens)
@@ -151,6 +152,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 				// The rebuilt call is shorter: the turn's message moved with it.
 				currentTurnStart = turnStart(messages)
 				if dropped := originalHistoryCount - len(history); dropped > 0 {
+					historyTrimmed = true
 					logger.WarnCF("agent", "Trimmed rebuilt history after proactive compaction", map[string]any{
 						"session_key":     ts.sessionKey,
 						"dropped_msgs":    dropped,
@@ -200,6 +202,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		messages,
 	)
 	exec.currentTurnStart = currentTurnStart
+	exec.historyTrimmed = historyTrimmed
 	exec.activeCandidates = activeCandidates
 	exec.activeModel = activeModel
 	exec.activeModelConfig = resolveActiveModelConfig(
