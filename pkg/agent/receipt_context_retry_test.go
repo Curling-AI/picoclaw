@@ -36,7 +36,7 @@ func TestContextRetryWithPromptReceiptKeepsActiveTurn(t *testing.T) {
 			cfg.Tools.MaxResultChars = 10_000_000
 			turn := newWindowedTurn(t, cfg, &bigOutputTool{size: 200_000}, 20_000)
 			const session = "sk_v1_receipt_context_guard"
-			t.Cleanup(func() { waitForSummaries(t, turn.al, session) })
+			turn.agent.KeepLastMessages = noPostTurnSummary
 			if earlier {
 				turn.run(t, session, "earlier question")
 			}
