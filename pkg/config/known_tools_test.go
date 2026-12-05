@@ -69,11 +69,20 @@ func setNativeToolEnabled(t *ToolsConfig, name string, v bool) {
 		t.GenerateImage.Enabled = v
 	case "edit_image":
 		t.EditImage.Enabled = v
+	case "vault":
+		t.Vault.Enabled = v
 	case "send_tts":
 		t.SendTTS.Enabled = v
 	case "write_file":
 		t.WriteFile.Enabled = v
 	case "mcp":
 		t.MCP.Enabled = v
+	}
+}
+
+// The host's vault tools are on until the owner turns them off.
+func TestVaultToolIsOnByDefault(t *testing.T) {
+	if !DefaultConfig().Tools.IsToolEnabled("vault") {
+		t.Fatal("vault must default to enabled")
 	}
 }
