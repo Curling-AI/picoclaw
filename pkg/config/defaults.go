@@ -457,6 +457,9 @@ func DefaultConfig() *Config {
 			EditImage: ToolConfig{
 				Enabled: true,
 			},
+			Vault: ToolConfig{
+				Enabled: true,
+			},
 			SendTTS: ToolConfig{
 				Enabled: false,
 			},

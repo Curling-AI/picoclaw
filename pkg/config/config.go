@@ -1383,6 +1383,10 @@ type ToolsConfig struct {
 	WebFetch      ToolConfig `json:"web_fetch"      yaml:"-" envPrefix:"PICOCLAW_TOOLS_WEB_FETCH_"`
 	WriteFile     ToolConfig `json:"write_file"     yaml:"-" envPrefix:"PICOCLAW_TOOLS_WRITE_FILE_"`
 
+	// Vault gates the host's vault tools (vault_list and vault_fill) as one
+	// toggle, by the same contract as the image tools above.
+	Vault ToolConfig `json:"vault" yaml:"-" envPrefix:"PICOCLAW_TOOLS_VAULT_"`
+
 	// MaxResultChars caps how much of a single tool result enters the turn;
 	// past it the result is trimmed and the full output saved to the
 	// workspace. The active turn is never compacted, so one oversized result
@@ -2194,6 +2198,8 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.GenerateImage.Enabled
 	case "edit_image":
 		return t.EditImage.Enabled
+	case "vault":
+		return t.Vault.Enabled
 	case "send_tts":
 		return t.SendTTS.Enabled
 	case "write_file":
@@ -2216,6 +2222,6 @@ func KnownNativeTools() []string {
 		"i2c", "install_skill", "list_dir", "load_image", "message",
 		"read_file", "serial", "spawn", "spawn_status", "spi", "subagent",
 		"web_fetch", "send_file", "send_tts", "write_file", "mcp",
-		"generate_image", "edit_image",
+		"generate_image", "edit_image", "vault",
 	}
 }
