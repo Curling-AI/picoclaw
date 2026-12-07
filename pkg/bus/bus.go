@@ -246,11 +246,17 @@ func (mb *MessageBus) SetInboundFilter(f InboundFilter) {
 	mb.inboundFilter.Store(f)
 }
 
-func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) error {
-	msg = NormalizeInboundMessage(msg)
+// FilterInbound runs the registered filter on msg; the agent runs it again on
+// text it adds later, such as a voice note's transcript.
+func (mb *MessageBus) FilterInbound(ctx context.Context, msg InboundMessage) InboundMessage {
 	if f, ok := mb.inboundFilter.Load().(InboundFilter); ok && f != nil {
-		msg = f(ctx, msg)
+		return f(ctx, msg)
 	}
+	return msg
+}
+
+func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) error {
+	msg = mb.FilterInbound(ctx, NormalizeInboundMessage(msg))
 	if msg.Context.isZero() {
 		mb.publishFailure("inbound", runtimeScopeFromInboundContext(msg.Context), ErrMissingInboundContext)
 		return ErrMissingInboundContext
