@@ -5,13 +5,15 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-// forkSummaryProvider answers with a fixed response and keeps everything it was sent.
+// forkSummaryProvider answers with a fixed response and keeps everything it was
+// sent, with the time its context had left.
 type forkSummaryProvider struct {
 	resp     *providers.LLMResponse
 	err      error
@@ -20,16 +22,20 @@ type forkSummaryProvider struct {
 	tools    []providers.ToolDefinition
 	model    string
 	options  map[string]any
+	timeLeft time.Duration
 }
 
 func (p *forkSummaryProvider) Chat(
-	_ context.Context,
+	ctx context.Context,
 	messages []providers.Message,
 	tools []providers.ToolDefinition,
 	model string,
 	options map[string]any,
 ) (*providers.LLMResponse, error) {
 	p.calls++
+	if deadline, ok := ctx.Deadline(); ok {
+		p.timeLeft = time.Until(deadline)
+	}
 	p.messages, p.tools, p.model, p.options = messages, tools, model, options
 	return p.resp, p.err
 }
@@ -109,6 +115,24 @@ func TestSummarizeSession_ResendsTheTurnRequestWithTheSummaryRequestLast(t *test
 	}
 	if history := agent.Sessions.GetHistory("s"); len(history) != 2 || history[0].Content != "Q2" {
 		t.Fatalf("history = %+v, want the last two messages", history)
+	}
+}
+
+func TestSummarizeSession_DeadlinesOfTheCachedAndTheOldSummary(t *testing.T) {
+	const slack = 10 * time.Second
+	al, agent, legacy := newForkSummaryLoop(t)
+	turn := &forkSummaryProvider{err: errors.New("upstream 500")}
+
+	(&legacyContextManager{al: al}).summarizeSession(context.Background(), agent, "s", turnFork(turn))
+
+	// Slower models take close to two minutes for a long conversation's summary.
+	if left := turn.timeLeft; left <= 3*time.Minute-slack || left > forkSummaryTimeout {
+		t.Fatalf("cached summary had %v left, want about 3 minutes", left)
+	}
+	// Both budgets add up, so the old summary keeps summarizeTimeout even when
+	// the cached one runs to its own deadline.
+	if left := legacy.timeLeft; left <= summarizeTimeout+forkSummaryTimeout-slack {
+		t.Fatalf("old summary had %v left, want about %v", left, summarizeTimeout+forkSummaryTimeout)
 	}
 }
 
