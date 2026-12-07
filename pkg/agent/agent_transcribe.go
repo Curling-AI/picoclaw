@@ -41,6 +41,11 @@ const (
 		untranscribedAudioRule
 )
 
+// inboundFilterer is the part of *bus.MessageBus that runs its inbound filter.
+type inboundFilterer interface {
+	FilterInbound(ctx context.Context, msg bus.InboundMessage) bus.InboundMessage
+}
+
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) bus.InboundMessage {
 	if al.mediaStore == nil || len(msg.Media) == 0 {
 		return msg
@@ -97,6 +102,10 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 
 	msg.Content = newContent
 	msg.Media = keptMedia
+	// The transcript is text the bus's inbound filter has not read yet. (seucaranguejo fork, MST-1161)
+	if f, ok := al.bus.(inboundFilterer); ok {
+		msg = f.FilterInbound(ctx, msg)
+	}
 	return msg
 }
 

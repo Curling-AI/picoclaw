@@ -419,3 +419,35 @@ func TestSetTranscriber_ConcurrentWithTurn(t *testing.T) {
 		}
 	}
 }
+
+// A transcript goes through the bus's inbound filter, as typed text does: the
+// host takes a secret said aloud out before the agent reads it. (seucaranguejo fork)
+func TestTranscribeAudioInMessage_TranscriptGoesThroughTheInboundFilter(t *testing.T) {
+	store := media.NewFileMediaStore()
+	ref := storeAudio(t, store, "voice.ogg", "audio/ogg")
+	mb := bus.NewMessageBus()
+	t.Cleanup(mb.Close)
+	var filtered string
+	mb.SetInboundFilter(func(_ context.Context, msg bus.InboundMessage) bus.InboundMessage {
+		filtered = msg.Content
+		msg.Content = strings.ReplaceAll(msg.Content, "1234", "[removed]")
+		return msg
+	})
+	al := &AgentLoop{
+		cfg:         &config.Config{},
+		mediaStore:  store,
+		bus:         mb,
+		transcriber: &fixedTranscriber{text: "meu código é 1234"},
+	}
+
+	msg := al.transcribeAudioInMessage(context.Background(), bus.InboundMessage{
+		Channel: "telegram",
+		ChatID:  "1",
+		Content: "[voice]",
+		Media:   []string{ref},
+	})
+
+	if filtered != "[voice: meu código é 1234]" || msg.Content != "[voice: meu código é [removed]]" {
+		t.Fatalf("filter saw %q, agent got %q", filtered, msg.Content)
+	}
+}

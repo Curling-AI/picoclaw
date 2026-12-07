@@ -127,6 +127,7 @@ type MessageBus struct {
 	publishMu      sync.Mutex
 	streamDelegate atomic.Value // stores StreamDelegate
 	eventPublisher atomic.Value // stores EventPublisher
+	inboundFilter  atomic.Value // stores InboundFilter
 	inboundStats   streamStats
 	outboundStats  streamStats
 	mediaStats     streamStats
@@ -234,8 +235,28 @@ func publish[T any](
 	}
 }
 
+// InboundFilter rewrites an inbound message before anything reads, stores or
+// logs it past the channel: the host takes out of it what must not reach the
+// agent (for example, a secret the user should keep elsewhere).
+type InboundFilter func(ctx context.Context, msg InboundMessage) InboundMessage
+
+// SetInboundFilter registers the filter PublishInbound runs on every message,
+// after normalizing it, so the filter reads Channel and ChatID filled in.
+func (mb *MessageBus) SetInboundFilter(f InboundFilter) {
+	mb.inboundFilter.Store(f)
+}
+
+// FilterInbound runs the registered filter on msg; the agent runs it again on
+// text it adds later, such as a voice note's transcript.
+func (mb *MessageBus) FilterInbound(ctx context.Context, msg InboundMessage) InboundMessage {
+	if f, ok := mb.inboundFilter.Load().(InboundFilter); ok && f != nil {
+		return f(ctx, msg)
+	}
+	return msg
+}
+
 func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) error {
-	msg = NormalizeInboundMessage(msg)
+	msg = mb.FilterInbound(ctx, NormalizeInboundMessage(msg))
 	if msg.Context.isZero() {
 		mb.publishFailure("inbound", runtimeScopeFromInboundContext(msg.Context), ErrMissingInboundContext)
 		return ErrMissingInboundContext
