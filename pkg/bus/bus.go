@@ -240,16 +240,17 @@ func publish[T any](
 // agent (for example, a secret the user should keep elsewhere).
 type InboundFilter func(ctx context.Context, msg InboundMessage) InboundMessage
 
-// SetInboundFilter registers the filter PublishInbound runs on every message.
+// SetInboundFilter registers the filter PublishInbound runs on every message,
+// after normalizing it, so the filter reads Channel and ChatID filled in.
 func (mb *MessageBus) SetInboundFilter(f InboundFilter) {
 	mb.inboundFilter.Store(f)
 }
 
 func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) error {
+	msg = NormalizeInboundMessage(msg)
 	if f, ok := mb.inboundFilter.Load().(InboundFilter); ok && f != nil {
 		msg = f(ctx, msg)
 	}
-	msg = NormalizeInboundMessage(msg)
 	if msg.Context.isZero() {
 		mb.publishFailure("inbound", runtimeScopeFromInboundContext(msg.Context), ErrMissingInboundContext)
 		return ErrMissingInboundContext

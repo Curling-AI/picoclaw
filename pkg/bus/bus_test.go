@@ -1004,11 +1004,13 @@ func TestPublishInboundRunsTheFilterBeforeReaders(t *testing.T) {
 	mb := NewMessageBus()
 	defer mb.Close()
 	mb.SetInboundFilter(func(_ context.Context, msg InboundMessage) InboundMessage {
-		msg.Content = strings.ReplaceAll(msg.Content, "secret", "[removed]")
+		if msg.Channel == "telegram" {
+			msg.Content = strings.ReplaceAll(msg.Content, "secret", "[removed]")
+		}
 		return msg
 	})
 	msg := InboundMessage{
-		Context: InboundContext{Channel: "telegram", ChatID: "1", SenderID: "2"},
+		Channel: "telegram", ChatID: "1", SenderID: "2",
 		Content: "my secret",
 	}
 	if err := mb.PublishInbound(context.Background(), msg); err != nil {
