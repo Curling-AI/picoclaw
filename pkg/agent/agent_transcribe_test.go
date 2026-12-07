@@ -433,9 +433,19 @@ func TestTranscribeAudioInMessage_TranscriptGoesThroughTheInboundFilter(t *testi
 		msg.Content = strings.ReplaceAll(msg.Content, "1234", "[removed]")
 		return msg
 	})
-	al := &AgentLoop{cfg: &config.Config{}, mediaStore: store, bus: mb, transcriber: &fixedTranscriber{text: "meu código é 1234"}}
+	al := &AgentLoop{
+		cfg:         &config.Config{},
+		mediaStore:  store,
+		bus:         mb,
+		transcriber: &fixedTranscriber{text: "meu código é 1234"},
+	}
 
-	msg := al.transcribeAudioInMessage(context.Background(), bus.InboundMessage{Channel: "telegram", ChatID: "1", Content: "[voice]", Media: []string{ref}})
+	msg := al.transcribeAudioInMessage(context.Background(), bus.InboundMessage{
+		Channel: "telegram",
+		ChatID:  "1",
+		Content: "[voice]",
+		Media:   []string{ref},
+	})
 
 	if filtered != "[voice: meu código é 1234]" || msg.Content != "[voice: meu código é [removed]]" {
 		t.Fatalf("filter saw %q, agent got %q", filtered, msg.Content)
