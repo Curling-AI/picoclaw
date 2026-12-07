@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -996,5 +997,24 @@ func TestChannelDecisionsOnANilBus(t *testing.T) {
 	}
 	if enabled, decided := mb.StreamingFor("slack", "C1"); enabled || decided {
 		t.Fatalf("nil bus StreamingFor = (%v, %v), want (false, false)", enabled, decided)
+	}
+}
+
+func TestPublishInboundRunsTheFilterBeforeReaders(t *testing.T) {
+	mb := NewMessageBus()
+	defer mb.Close()
+	mb.SetInboundFilter(func(_ context.Context, msg InboundMessage) InboundMessage {
+		msg.Content = strings.ReplaceAll(msg.Content, "secret", "[removed]")
+		return msg
+	})
+	msg := InboundMessage{
+		Context: InboundContext{Channel: "telegram", ChatID: "1", SenderID: "2"},
+		Content: "my secret",
+	}
+	if err := mb.PublishInbound(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if got := (<-mb.InboundChan()).Content; got != "my [removed]" {
+		t.Errorf("content = %q, want the filtered one", got)
 	}
 }
