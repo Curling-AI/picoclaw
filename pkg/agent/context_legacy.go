@@ -282,6 +282,7 @@ func (m *legacyContextManager) summarizeSession(
 	sessionKey string,
 	fork *compactionFork,
 ) {
+	started := time.Now()
 	timeout := summarizeTimeout
 	if fork != nil {
 		// The fork has a budget of its own, so a slow one leaves the fallback
@@ -382,7 +383,7 @@ func (m *legacyContextManager) summarizeSession(
 				logger.WarnCF(
 					"agent",
 					"Summary did not match current content state",
-					map[string]any{"error": err.Error()},
+					map[string]any{"error": err.Error(), "duration_ms": time.Since(started).Milliseconds()},
 				)
 				return
 			}
@@ -417,8 +418,11 @@ func (m *legacyContextManager) summarizeSession(
 }
 
 const (
-	summarizeTimeout   = 120 * time.Second
-	forkSummaryTimeout = 120 * time.Second
+	summarizeTimeout = 120 * time.Second
+	// A detailed summary of a long conversation takes slower models close to
+	// two minutes; past the timeout the fork's work is thrown away. The model's
+	// request_timeout (120 s when unset) must exceed it too.
+	forkSummaryTimeout = 180 * time.Second
 )
 
 // compactionPrompt closes the turn's own request: a new user message after the
@@ -469,28 +473,32 @@ func (m *legacyContextManager) summarizeFork(
 	options[llmRequestIDOption] = newLLMRequestID()
 	options["temperature"] = summaryTemperature
 
+	started := time.Now()
 	resp, err := func() (*providers.LLMResponse, error) {
 		m.al.activeRequestsInc()
 		defer m.al.activeRequestsDec()
 		return fork.provider.Chat(ctx, messages, fork.tools, fork.model, options)
 	}()
+	fields := map[string]any{
+		"session_key": sessionKey,
+		"model":       fork.model,
+		"duration_ms": time.Since(started).Milliseconds(),
+	}
 	if err == nil {
 		notifyBackgroundLLM(ctx, m.al, "summarize", fork.model, resp)
 	}
 	switch {
 	case err != nil:
-		logger.WarnCF("agent", "Cached summary failed; summarizing the old way",
-			map[string]any{"session_key": sessionKey, "error": err.Error()})
+		fields["error"] = err.Error()
+		logger.WarnCF("agent", "Cached summary failed; summarizing the old way", fields)
 	case resp == nil || len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "":
-		logger.WarnCF("agent", "Cached summary gave no summary; summarizing the old way",
-			map[string]any{"session_key": sessionKey, "tool_calls": resp != nil && len(resp.ToolCalls) > 0})
+		fields["tool_calls"] = resp != nil && len(resp.ToolCalls) > 0
+		logger.WarnCF("agent", "Cached summary gave no summary; summarizing the old way", fields)
 	default:
 		if resp.Usage != nil {
-			logger.InfoCF("agent", "Cached summary", map[string]any{
-				"session_key":   sessionKey,
-				"prompt_tokens": resp.Usage.PromptTokens,
-				"cached_tokens": resp.Usage.CachedPromptTokens,
-			})
+			fields["prompt_tokens"] = resp.Usage.PromptTokens
+			fields["cached_tokens"] = resp.Usage.CachedPromptTokens
+			logger.InfoCF("agent", "Cached summary", fields)
 		}
 		return strings.TrimSpace(resp.Content)
 	}
