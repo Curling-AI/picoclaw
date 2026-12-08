@@ -420,7 +420,8 @@ func (m *legacyContextManager) summarizeSession(
 const (
 	summarizeTimeout = 120 * time.Second
 	// A detailed summary of a long conversation takes slower models close to
-	// two minutes; past the timeout the fork's work is thrown away.
+	// two minutes; past the timeout the fork's work is thrown away. The model's
+	// request_timeout (120 s when unset) must exceed it too.
 	forkSummaryTimeout = 180 * time.Second
 )
 
