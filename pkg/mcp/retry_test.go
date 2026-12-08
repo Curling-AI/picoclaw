@@ -1156,7 +1156,9 @@ func TestToolsListRetryAtStopsWhereTheFastRoundsEnd(t *testing.T) {
 	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
 	now := time.Now()
 
-	mgr.recordRetryRound(&retryTrack{names: []string{"gmail"}, attempt: transientRetryMax - 1, next: now.Add(time.Minute)})
+	mgr.recordRetryRound(
+		&retryTrack{names: []string{"gmail"}, attempt: transientRetryMax - 1, next: now.Add(time.Minute)},
+	)
 	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.Equal(now.Add(time.Minute)) {
 		t.Errorf("one fast round left: (%v, %v), want the next round", at.Sub(now), turnedAway)
 	}
