@@ -88,21 +88,58 @@ func (m *Manager) holdRelease(name string, now time.Time) (time.Time, bool) {
 	return m.listReleaseAt, true
 }
 
+// HoldTurnedAway draws now the hold of each named server whose tools/list was
+// turned away. The retry loop runs in its own goroutine and would draw it
+// later; drawn before the manager is published, ToolsListRetryAt answers with
+// the hold from the start (MST-683). Servers that failed any other way are
+// left alone.
+func (m *Manager) HoldTurnedAway(names []string, now time.Time) {
+	for _, name := range names {
+		m.holdRelease(name, now)
+	}
+}
+
+// listRetryRound is where a turned-away server stands in the retry loop.
+type listRetryRound struct {
+	next   time.Time
+	rounds int
+}
+
 // ToolsListRetryAt reports whether name's tools/list was turned away by the
-// transport and is waiting to be retried, and from when: the end of its hold,
-// or now once it is on the transient pace. It only reads, so it never draws a
-// hold. A server that connected, or that failed any other way, reports false:
-// there is no quota to wait out (MST-683).
+// transport and is waiting to be retried, and when the next try runs: the end
+// of its hold, the retry loop's next round, or now when neither is ahead. It
+// only reads, so it never draws a hold. False means there is no quota to wait
+// out: the server connected, failed any other way, or kept being turned away
+// past the fast rounds, which a saturated quota does not explain (MST-683).
 func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if !m.listTurnedAway[name] {
 		return time.Time{}, false
 	}
+	retry := m.listRetry[name]
+	if retry.rounds >= transientRetryMax {
+		return time.Time{}, false
+	}
 	if until, ok := m.listHeldUntil[name]; ok && until.After(now) {
 		return until, true
 	}
+	if retry.next.After(now) {
+		return retry.next, true
+	}
 	return now, true
+}
+
+// recordRetryRound keeps when each server still pending on track runs again,
+// and how many rounds it has had, for ToolsListRetryAt.
+func (m *Manager) recordRetryRound(track *retryTrack) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, name := range track.names {
+		if m.listTurnedAway[name] {
+			m.listRetry[name] = listRetryRound{next: track.next, rounds: track.attempt}
+		}
+	}
 }
 
 // codeRejectedByTransport is the JSON-RPC code the SDK puts on a request its
@@ -237,6 +274,7 @@ func (m *Manager) retryRound(
 	}
 	track.names = still
 	track.next = time.Now().Add(retryDelay(attempt+1, transient))
+	m.recordRetryRound(track)
 	return true
 }
 

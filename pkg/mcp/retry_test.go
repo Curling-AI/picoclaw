@@ -1030,3 +1030,178 @@ func TestToolsListRetryAtFollowsTheHoldUntilTheServerConnects(t *testing.T) {
 		t.Error("a server refused at initialize reads as turned away by the quota")
 	}
 }
+
+// After the hold, a caller hears when the next round actually runs: sleeping
+// until a "now" that keeps moving would spin through the whole gap.
+func TestToolsListRetryAtReportsTheNextRoundAfterTheHold(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule, originalInterval := retryBackoffSchedule, transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	transientRetryInterval = time.Hour
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule, transientRetryInterval = originalSchedule, originalInterval
+	})
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mgr.RetryPendingServers(ctx, retryConfig(cfg, []string{"gmail"}), "", []string{"gmail"}, nil)
+
+	// The first round fails on the transient pace: the next one is drawn in
+	// [30 min, 90 min) with the interval at an hour.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		now := time.Now()
+		if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); turnedAway && at.After(now.Add(10*time.Minute)) {
+			if at.Before(now.Add(25 * time.Minute)) {
+				t.Fatalf("next round in %v, want the drawn transient delay (30-90 min)", at.Sub(now))
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("after the first round the retry time never moved past now")
+}
+
+// A tools/list that keeps failing past the fast rounds (a broken server, or a
+// quota that does not free up) stops reading as a quota to wait out.
+func TestToolsListRetryAtGivesUpAfterTheFastRounds(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule, originalInterval := retryBackoffSchedule, transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	retryBackoffSchedule = []time.Duration{time.Millisecond}
+	transientRetryInterval = time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule, transientRetryInterval = originalSchedule, originalInterval
+	})
+	var attempts atomic.Int32
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		attempts.Add(1)
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+		t.Fatal("a fresh rejection does not read as turned away")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mgr.RetryPendingServers(ctx, retryConfig(cfg, []string{"gmail"}), "", []string{"gmail"}, nil)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+			if got := int(attempts.Load()) - 1; got < transientRetryMax {
+				t.Fatalf("gave up after %d retries, before the %d fast rounds ended", got, transientRetryMax)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("still turned away after %d retries", attempts.Load()-1)
+}
+
+// The hold is drawn before anyone can ask, so the first answer after a load
+// already says how long the server waits.
+func TestHoldTurnedAwayDrawsTheHoldBeforeAnyRetry(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	setToolsListRetryHold(t, time.Minute, time.Millisecond)
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	connectServerFunc = func(_ context.Context, name string, _ config.MCPServerConfig) (*ServerConnection, error) {
+		if name == "gmail" {
+			return nil, toolsListRejection()
+		}
+		return nil, initializeRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	_ = mgr.ConnectServer(context.Background(), "calendar", cfg)
+
+	now := time.Now()
+	mgr.HoldTurnedAway([]string{"gmail", "calendar"}, now)
+	at, turnedAway := mgr.ToolsListRetryAt("gmail", now)
+	if !turnedAway || at.Before(now.Add(time.Minute)) {
+		t.Fatalf("ToolsListRetryAt(gmail) = (%v, %v), want the hold a minute or more ahead", at.Sub(now), turnedAway)
+	}
+	if release, held := mgr.holdRelease("gmail", now.Add(time.Second)); !held || !release.Equal(at) {
+		t.Errorf("the retry loop drew another hold: (%v, %v), want %v", release.Sub(now), held, at.Sub(now))
+	}
+	if _, turnedAway := mgr.ToolsListRetryAt("calendar", now); turnedAway {
+		t.Error("a server refused at initialize got a hold")
+	}
+}
+
+// The fast rounds end at transientRetryMax: after that round fails the next
+// one waits on the slow schedule, so a caller stops waiting right there.
+func TestToolsListRetryAtStopsWhereTheFastRoundsEnd(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	now := time.Now()
+
+	mgr.recordRetryRound(&retryTrack{names: []string{"gmail"}, attempt: transientRetryMax - 1, next: now.Add(time.Minute)})
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.Equal(now.Add(time.Minute)) {
+		t.Errorf("one fast round left: (%v, %v), want the next round", at.Sub(now), turnedAway)
+	}
+	mgr.recordRetryRound(&retryTrack{names: []string{"gmail"}, attempt: transientRetryMax, next: now.Add(time.Minute)})
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", now); turnedAway {
+		t.Error("the last fast round failed and the server still reads as waiting out the quota")
+	}
+}
+
+// Rounds a server spent failing another way do not count once the quota turns
+// its tools/list away: only the turned-away rounds are kept.
+func TestToolsListRetryAtCountsOnlyTurnedAwayRounds(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	failure := initializeRejection()
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		return nil, failure
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	mgr.recordRetryRound(&retryTrack{names: []string{"gmail"}, attempt: transientRetryMax + 5})
+
+	failure = toolsListRejection()
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+		t.Error("a fresh quota rejection reads as given up because of earlier initialize failures")
+	}
+}
+
+// A tools/list the server itself answered with an error is not the quota.
+func TestToolsListRetryAtIgnoresAToolsListTheServerRefused(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		return nil, fmt.Errorf("%w: %w", errListingTools, &jsonrpc.Error{Code: -32603, Message: "internal error"})
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); turnedAway {
+		t.Error("a tools/list error from the server reads as turned away by the quota")
+	}
+}

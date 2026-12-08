@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -330,6 +331,11 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			}
 		}
 
+		// The holds are drawn before the manager is published, so
+		// ConnectorRetryAt answers with them from its first call instead of
+		// "now" until the retry goroutine gets to them (MST-683).
+		pending := pendingMCPServers(mcpCfg, mcpManager)
+		mcpManager.HoldTurnedAway(pending, time.Now())
 		al.mcp.setManager(mcpManager, fingerprint)
 
 		// Servers that failed to connect (expired OAuth grant, connector down)
@@ -337,7 +343,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		// come back — without this, a server that fails here stays without
 		// tools until the next process restart even after the user fixes the
 		// credential.
-		if pending := pendingMCPServers(mcpCfg, mcpManager); len(pending) > 0 {
+		if len(pending) > 0 {
 			logger.InfoCF("agent", "Scheduling background retry for MCP servers that failed to connect",
 				map[string]any{"servers": pending})
 			retryCtx, cancel := context.WithCancel(context.Background())

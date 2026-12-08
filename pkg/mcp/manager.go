@@ -143,6 +143,9 @@ type Manager struct {
 	// listHeldUntil is when each held server's hold ends; it stays until the
 	// server connects, so a server is held once per outage.
 	listHeldUntil map[string]time.Time
+	// listRetry is where each turned-away server stands in the retry loop:
+	// its next round and how many it has had. Cleared with listTurnedAway.
+	listRetry map[string]listRetryRound
 }
 
 var connectServerFunc = connectServer
@@ -174,6 +177,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 		servers:        make(map[string]*ServerConnection),
 		listTurnedAway: make(map[string]bool),
 		listHeldUntil:  make(map[string]time.Time),
+		listRetry:      make(map[string]listRetryRound),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -346,6 +350,7 @@ func (m *Manager) recordListTurnedAway(name string, err error) {
 	}
 	if !turnedAway {
 		delete(m.listTurnedAway, name)
+		delete(m.listRetry, name)
 		return
 	}
 	m.listTurnedAway[name] = true

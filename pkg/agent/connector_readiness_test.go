@@ -86,9 +86,11 @@ func TestConnectorRetryAt_ReportsAToolsListTheQuotaTurnedAway(t *testing.T) {
 	cfg.Tools.MCP.Servers = map[string]config.MCPServerConfig{"gmail": {Enabled: true, Type: "http", URL: server.URL}}
 	before := time.Now()
 	_ = al.ensureMCPInitialized(context.Background())
+	// The hold (6 to 12 minutes) is drawn before the manager is published, so
+	// the first answer after init already carries it.
 	at, turnedAway := al.ConnectorRetryAt("gmail")
-	if !turnedAway || at.Before(before) {
-		t.Fatalf("ConnectorRetryAt(gmail) = (%v, %v), want turned away with a retry ahead", at.Sub(before), turnedAway)
+	if !turnedAway || at.Before(before.Add(5*time.Minute)) {
+		t.Fatalf("ConnectorRetryAt(gmail) = (%v, %v), want turned away with the hold ahead", at.Sub(before), turnedAway)
 	}
 	if al.ConnectorReady("gmail") {
 		t.Fatal("a connector without tools reads ready")
