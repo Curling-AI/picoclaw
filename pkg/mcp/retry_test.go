@@ -1526,3 +1526,135 @@ func TestToolsListRetryAtClearsAServerThatConnectedAsItsLoopWasCanceled(t *testi
 		t.Error("a connected server still reads as turned away")
 	}
 }
+
+// Under a saturated quota the handshake is refused at either step: an
+// initialize the transport turns away keeps the streak, so the cap is reached.
+func TestToolsListRetryAtCountsInitializeRejectionsInTheStreak(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule, originalInterval := retryBackoffSchedule, transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	retryBackoffSchedule = []time.Duration{time.Millisecond}
+	transientRetryInterval = time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule, transientRetryInterval = originalSchedule, originalInterval
+	})
+	var calls atomic.Int32
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		if calls.Add(1)%3 == 0 {
+			return nil, initializeRejection()
+		}
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	runRetryLoop(t, mgr, cfg, "gmail")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+			if got := int(calls.Load()) - 1; got < transientRetryMax || got > transientRetryMax+1 {
+				t.Errorf("stopped reading as the quota after %d retries, want the cap (%d)", got, transientRetryMax)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("never reached the cap: %d retries with initialize rejections mixed in", calls.Load()-1)
+}
+
+// A loop that starts with the server already past its fast rounds (a reload
+// that carried the manager) keeps it on the backoff schedule.
+func TestRetryPendingServersKeepsAServerPastItsFastRoundsOnTheBackoff(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule, originalInterval := retryBackoffSchedule, transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	retryBackoffSchedule = []time.Duration{time.Millisecond, time.Hour}
+	transientRetryInterval = time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule, transientRetryInterval = originalSchedule, originalInterval
+	})
+	var calls atomic.Int32
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		calls.Add(1)
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	mgr.HoldTurnedAway([]string{"gmail"}, time.Now())
+	for range transientRetryMax {
+		mgr.countTurnedAwayRound([]string{"gmail"})
+	}
+	time.Sleep(5 * time.Millisecond)
+	runRetryLoop(t, mgr, cfg, "gmail")
+
+	time.Sleep(200 * time.Millisecond)
+	if got := calls.Load() - 1; got != 1 {
+		t.Errorf("%d retries, want 1 then the backoff schedule's hour", got)
+	}
+}
+
+// The loop answers with its own schedule from the start: a reload that
+// carried a turned-away server reads the new loop's first round at once.
+func TestToolsListRetryAtReadsTheNewLoopsScheduleFromItsStart(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule, originalInterval := retryBackoffSchedule, transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	retryBackoffSchedule = []time.Duration{time.Hour}
+	transientRetryInterval = time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule, transientRetryInterval = originalSchedule, originalInterval
+	})
+	connectServerFunc = func(context.Context, string, config.MCPServerConfig) (*ServerConnection, error) {
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	mgr.HoldTurnedAway([]string{"gmail"}, time.Now())
+	time.Sleep(5 * time.Millisecond)
+	runRetryLoop(t, mgr, cfg, "gmail")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		now := time.Now()
+		if at, _ := mgr.ToolsListRetryAt("gmail", now); at.After(now.Add(25 * time.Minute)) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("the new loop's first round (30-90 min out) never showed")
+}
+
+// Connecting ends the streak: the next outage counts its rounds from one.
+func TestToolsListRetryAtStartsANewStreakAfterTheServerConnected(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	var failure error = toolsListRejection()
+	connectServerFunc = func(_ context.Context, name string, cfg config.MCPServerConfig) (*ServerConnection, error) {
+		if failure != nil {
+			return nil, failure
+		}
+		return &ServerConnection{Name: name, Config: cfg}, nil
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	for range transientRetryMax - 1 {
+		mgr.countTurnedAwayRound([]string{"gmail"})
+	}
+	failure = nil
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	failure = toolsListRejection()
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	mgr.countTurnedAwayRound([]string{"gmail"})
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+		t.Error("a new outage inherited the rounds of the one before the connect")
+	}
+}

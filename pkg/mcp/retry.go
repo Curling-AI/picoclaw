@@ -136,6 +136,12 @@ func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool)
 	return at, true
 }
 
+func (m *Manager) isTurnedAway(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.listTurnedAway[name]
+}
+
 // scheduleRetry records when the turned-away servers among names are tried next.
 func (m *Manager) scheduleRetry(names []string, next time.Time) {
 	m.mu.Lock()
@@ -203,7 +209,7 @@ func (m *Manager) RetryPendingServers(
 	ordinary.next = now.Add(retryDelay(1, false))
 	// A loop that replaces another (a config reload) answers with its own
 	// schedule from the start; the rounds a server was turned away carry on.
-	m.scheduleRetry(held.names, held.next)
+	// Held servers answer with their hold.
 	m.scheduleRetry(ordinary.names, ordinary.next)
 	if len(held.names) > 0 {
 		logger.InfoCF("mcp", "Holding MCP servers whose tools/list was turned away before retrying",
@@ -259,10 +265,9 @@ func (m *Manager) retryRound(
 ) bool {
 	track.attempt++
 	attempt := track.attempt
-	// While the round runs, a caller hears an estimate of the next one: about
-	// a transient interval out.
-	m.scheduleRetry(track.names, time.Now().Add(transientRetryInterval))
-	transient := false
+	// Transient failures of servers the quota did not turn away pace the track
+	// as before; the turned-away ones are paced by their own rounds.
+	otherTransient := false
 	still := track.names[:0]
 	for _, name := range track.names {
 		serverCfg, ok := mcpCfg.Servers[name]
@@ -278,7 +283,7 @@ func (m *Manager) retryRound(
 			if ctx.Err() != nil || m.closed.Load() {
 				return false
 			}
-			transient = transient || rejectedByTransport(err)
+			otherTransient = otherTransient || (rejectedByTransport(err) && !m.isTurnedAway(name))
 			// WARN sparingly: at the backoff cap this loop runs for as long
 			// as a credential stays broken, and one line per attempt would
 			// flood the pod logs.
@@ -309,7 +314,7 @@ func (m *Manager) retryRound(
 		return false
 	}
 	track.names = still
-	delay := retryDelay(attempt+1, transient)
+	delay := retryDelay(attempt+1, otherTransient)
 	// A server the quota turned away gets its own fast rounds, even on a track
 	// whose rounds went to failures of another kind.
 	if m.countTurnedAwayRound(still) {

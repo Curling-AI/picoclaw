@@ -344,21 +344,24 @@ func (m *Manager) ConnectServer(
 }
 
 // recordListTurnedAway remembers whether name's last connection attempt failed
-// on a tools/list the transport turned away (429/5xx); any other outcome,
-// success included, clears it. Connecting also ends the server's hold.
+// on a tools/list the transport turned away (429/5xx). An initialize the
+// transport turned away leaves that as it was: under a saturated quota the
+// handshake is refused at either step, and the streak goes on. Any other
+// outcome, success included, clears it. Connecting also ends the server's hold.
 func (m *Manager) recordListTurnedAway(name string, err error) {
-	turnedAway := errors.Is(err, errListingTools) && rejectedByTransport(err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err == nil {
+	switch {
+	case err == nil:
 		delete(m.listHeldUntil, name)
-	}
-	if !turnedAway {
-		delete(m.listTurnedAway, name)
-		delete(m.listRetry, name)
+	case errors.Is(err, errListingTools) && rejectedByTransport(err):
+		m.listTurnedAway[name] = true
+		return
+	case rejectedByTransport(err):
 		return
 	}
-	m.listTurnedAway[name] = true
+	delete(m.listTurnedAway, name)
+	delete(m.listRetry, name)
 }
 
 func (m *Manager) toolsListTurnedAway(name string) bool {
