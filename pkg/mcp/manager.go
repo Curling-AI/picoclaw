@@ -144,7 +144,8 @@ type Manager struct {
 	// server connects, so a server is held once per outage.
 	listHeldUntil map[string]time.Time
 	// listRetry is where each turned-away server stands in the retry loop:
-	// its next round and how many it has had. Cleared with listTurnedAway.
+	// its next round and how many rounds in a row it was turned away. Cleared
+	// with listTurnedAway.
 	listRetry map[string]listRetryRound
 }
 

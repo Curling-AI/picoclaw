@@ -10,8 +10,8 @@ import (
 // ConnectorRetryAt reports whether the connector's tools/list was turned away
 // by the transport (the upstream quota) and when it is tried next: the end of
 // its hold or the retry loop's next round. False means there is no quota to
-// wait out: connected, never tried, failing some other way, or still turned
-// away after the fast rounds (about ten minutes past the hold) (MST-683).
+// wait out: connected, never tried, failing some other way, or turned away for
+// 20 fast rounds of its own (about ten minutes) (MST-683).
 func (al *AgentLoop) ConnectorRetryAt(name string) (time.Time, bool) {
 	manager := al.mcp.getManager()
 	if manager == nil {
