@@ -46,6 +46,9 @@ type CronPayload struct {
 	// Connectors lists the canonical connector IDs this job uses. Record only:
 	// it neither grants nor removes access when the job runs.
 	Connectors []string `json:"connectors,omitempty"`
+	// NotifyWhen is the condition a run's result must meet to be delivered;
+	// runs where it does not hold end silently. (seucaranguejo fork)
+	NotifyWhen string `json:"notify_when,omitempty"`
 }
 
 type CronJobState struct {

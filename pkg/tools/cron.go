@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,6 +167,7 @@ Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules.
 Use 'command' to execute shell commands directly. A command job delivers only when the command prints something: a check that finds nothing prints nothing, and the run sends no message and no alert.
+When the user wants to hear only when something happens (a price drops below a value, a slot opens), set 'notify_when' to that condition; the runs where it does not hold end silently.
 To CHANGE what a recurring job does, use 'list' then 'get' to find its id.
 Recurring jobs may keep a reproducible script at scripts/<id>/run.sh — read/edit that script to change the behavior.`
 	if minimum := t.cronService.MinInterval(); minimum > 0 {
@@ -204,6 +206,10 @@ func (t *CronTool) Parameters() map[string]any {
 			"command": map[string]any{
 				"type":        "string",
 				"description": "Optional: Shell command to execute directly (e.g., 'df -h'). If set, the agent will run this command and report output instead of just showing the message. For update, omit to preserve the command or pass an empty string to clear it.",
+			},
+			"notify_when": map[string]any{
+				"type":        "string",
+				"description": "Optional condition, in the user's words, that a run's result must meet to be delivered, e.g. 'passagem GRU-LIS abaixo de R$ 3.000'. Runs where it does not hold deliver nothing: no message, no alert. Not for 'command' jobs: their command prints nothing when there is nothing to deliver. For update, omit to keep it or pass an empty string to clear it.",
 			},
 			"command_confirm": map[string]any{
 				"type":        "boolean",
@@ -339,6 +345,13 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *ToolResult 
 	if errResult != nil {
 		return errResult
 	}
+	notifyWhen, _, errResult := optionalString(args, "notify_when")
+	if errResult != nil {
+		return errResult
+	}
+	if denied := conditionOnCommand(notifyWhen, command); denied != nil {
+		return denied
+	}
 
 	// One save: a second one could fail unseen, or write back a stale NextRunAtMS
 	// after the scheduler already claimed a job that was due at once. Model and the
@@ -357,6 +370,7 @@ func (t *CronTool) addJob(ctx context.Context, args map[string]any) *ToolResult 
 			RoundKind:  "",
 			GoalID:     "",
 			Connectors: connectors,
+			NotifyWhen: strings.TrimSpace(notifyWhen),
 		},
 	)
 	if err != nil {
@@ -541,8 +555,20 @@ func (t *CronTool) updateJob(ctx context.Context, args map[string]any) *ToolResu
 		patches++
 	}
 
+	notifyWhen, notifyWhenPresent, errResult := optionalString(args, "notify_when")
+	if errResult != nil {
+		return errResult
+	}
+	if notifyWhenPresent {
+		job.Payload.NotifyWhen = strings.TrimSpace(notifyWhen)
+		patches++
+	}
+
 	if patches == 0 {
 		return ErrorResult("at least one update field is required")
+	}
+	if denied := conditionOnCommand(job.Payload.NotifyWhen, job.Payload.Command); denied != nil {
+		return denied
 	}
 
 	if err := t.cronService.UpdateJob(job); err != nil {
@@ -575,6 +601,16 @@ func (t *CronTool) removeJob(ctx context.Context, args map[string]any) *ToolResu
 		return SilentResult(fmt.Sprintf("Cron job removed: %s", jobID))
 	}
 	return ErrorResult(fmt.Sprintf("Job %s not found", jobID))
+}
+
+// conditionOnCommand refuses a notify_when on a command job: no model reads a
+// command job's output, so the condition would never be checked.
+func conditionOnCommand(notifyWhen, command string) *ToolResult {
+	if strings.TrimSpace(notifyWhen) == "" || command == "" {
+		return nil
+	}
+	return ErrorResult("notify_when does not apply to a command job: make the command print nothing " +
+		"when the condition does not hold, and the run delivers nothing")
 }
 
 func requiredCronJobID(args map[string]any, action string) (string, *ToolResult) {
@@ -958,10 +994,11 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		"nothing the user should receive (nothing new, nothing changed, nothing to report), your final "+
 		"answer must be exactly "+noReplyToken+" and nothing else; do not write that there is nothing "+
 		"new. Otherwise answer with the result itself and never mention "+noReplyToken+".\n"+
+		"%s"+
 		"- Notes: do NOT record routine runs in the daily notes. Only write a note when the run "+
 		"produced a genuinely new fact the user would care about; never use the daily notes as a "+
 		"state store.)",
-		job.Name, job.Payload.Message, job.ID, job.ID)
+		job.Name, job.Payload.Message, job.ID, job.ID, notifyCondition(job.Payload.NotifyWhen))
 
 	// A scheduled run is a task of its own; one a turn asked for stays in that turn's.
 	if protocoltypes.TaskIDFromContext(ctx) == "" {
@@ -1042,6 +1079,16 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 func (t *CronTool) sentWithMessageTool(sessionKey string) bool {
 	sender, ok := t.executor.(messageToolSender)
 	return !ok || sender.SentWithMessageTool(sessionKey)
+}
+
+// notifyCondition is the run note's item for a job's notify_when.
+func notifyCondition(notifyWhen string) string {
+	if notifyWhen == "" {
+		return ""
+	}
+	return "- Condition: the user wants this run's result only when this holds: " + strconv.Quote(notifyWhen) +
+		". Check it against what this run found; when it does not hold, there is nothing to deliver. " +
+		"When you build the script, make it check the condition and print nothing when it does not hold.\n"
 }
 
 func (t *CronTool) executePrompt(ctx context.Context, request turnresult.Request) (turnresult.Result, error) {
