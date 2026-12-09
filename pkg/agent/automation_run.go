@@ -85,3 +85,16 @@ func (al *AgentLoop) TakeUndelivered(sessionKey string) error {
 	})
 	return errors.Join(undelivered...)
 }
+
+// SentWithMessageTool reports whether the run of sessionKey sent a message with
+// the message tool: such a run delivered something even when its answer was
+// NO_REPLY. (seucaranguejo fork)
+func (al *AgentLoop) SentWithMessageTool(sessionKey string) bool {
+	sent := false
+	al.GetRegistry().ForEachTool("message", func(tool tools.Tool) {
+		if mt, ok := tool.(*tools.MessageTool); ok && mt.HasSentInRound(sessionKey) {
+			sent = true
+		}
+	})
+	return sent
+}

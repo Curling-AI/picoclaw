@@ -455,6 +455,9 @@ const (
 	// maxExecTimeout keeps one command from holding a turn for more than 10 minutes.
 	maxExecTimeout   = 600 * time.Second
 	pollWaitInterval = 500 * time.Millisecond
+	// noCommandOutput is a successful command's result when it printed nothing;
+	// a command job reads it as a run with nothing to deliver.
+	noCommandOutput = "(no output)"
 )
 
 // secondsArg reads a duration in seconds, capped at maxExecTimeout. JSON hands
@@ -633,7 +636,7 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 	}
 
 	if output == "" && exitNote == "" {
-		output = "(no output)"
+		output = noCommandOutput
 	}
 
 	maxLen := 10000

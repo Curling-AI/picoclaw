@@ -1,0 +1,97 @@
+package tools
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/cron"
+	"github.com/sipeed/picoclaw/pkg/turnresult"
+)
+
+// sendingJobExecutor reports whether the run sent a message with the message
+// tool, as agent.AgentLoop does.
+type sendingJobExecutor struct {
+	typedJobExecutor
+	sent bool
+}
+
+func (e *sendingJobExecutor) SentWithMessageTool(string) bool { return e.sent }
+
+// A run is silent, so the user gets no "completed" alert, only when it said
+// NO_REPLY and delivered nothing else. (seucaranguejo fork)
+func TestAutomationRunIsSilentOnlyWhenItDeliversNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status turnresult.Status
+		answer string
+		sent   bool
+		silent bool
+	}{
+		{"nothing to deliver", turnresult.Completed, "NO_REPLY", false, true},
+		{"sent with the message tool", turnresult.Completed, "NO_REPLY", true, false},
+		{"news", turnresult.Completed, "Passagem GRU-LIS por R$ 2.890", false, false},
+		{"token mixed with news", turnresult.Completed, "NO_REPLY\nPassagem por R$ 2.890", false, false},
+		{"empty answer", turnresult.Completed, "", false, false},
+		{"failed run", turnresult.Failed, "NO_REPLY", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var executor sendingJobExecutor
+			executor.status, executor.response, executor.sent = tc.status, tc.answer, tc.sent
+			if got := runAutomationOn(t, &executor); got.Silent != tc.silent {
+				t.Fatalf("result = %+v, want silent %v", got, tc.silent)
+			}
+		})
+	}
+}
+
+// An executor that cannot tell whether the message tool sent never makes a run silent.
+func TestAutomationRunIsNotSilentWhenTheExecutorCannotTellWhatItSent(t *testing.T) {
+	if got, _ := runAutomation(t, turnresult.Completed, "NO_REPLY"); got.Silent {
+		t.Fatalf("result = %+v, want not silent", got)
+	}
+}
+
+func runCommandJobResult(t *testing.T, executor *mirroringJobExecutor, command string) (turnresult.Result, *CronTool) {
+	t.Helper()
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	var job cron.CronJob
+	job.ID = "cmd-job"
+	job.Payload.Command = command
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "123"
+	result, err := tool.ExecuteJobWithResult(
+		context.Background(),
+		cron.Execution{Progress: nil, RunID: uuid.NewString(), Trigger: cron.Scheduled, Job: &job},
+	)
+	if err != nil {
+		t.Fatalf("ExecuteJobWithResult: %v", err)
+	}
+	return result, tool
+}
+
+// A command that prints nothing has nothing to deliver: no message in the
+// chat and a silent run. One that prints still delivers. (seucaranguejo fork)
+func TestCronCommandWithoutOutputDeliversNothing(t *testing.T) {
+	var executor mirroringJobExecutor
+	result, tool := runCommandJobResult(t, &executor, "true")
+	if !result.Silent || result.Status != turnresult.Completed {
+		t.Fatalf("result = %+v, want a silent completed run", result)
+	}
+	if len(executor.mirrored) != 0 {
+		t.Fatalf("mirrored %+v, want nothing", executor.mirrored)
+	}
+	select {
+	case msg := <-tool.msgBus.OutboundChan():
+		t.Fatalf("published %q, want nothing", msg.Content)
+	default:
+	}
+
+	var printing mirroringJobExecutor
+	result, _ = runCommandJobResult(t, &printing, "echo passagem-por-2890")
+	if result.Silent || len(printing.mirrored) != 1 {
+		t.Fatalf("result = %+v, mirrored %d, want a delivered run", result, len(printing.mirrored))
+	}
+}
