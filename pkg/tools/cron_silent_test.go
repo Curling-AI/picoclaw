@@ -76,7 +76,7 @@ func runCommandJobResult(t *testing.T, executor *mirroringJobExecutor, command s
 // chat and a silent run. One that prints still delivers. (seucaranguejo fork)
 func TestCronCommandWithoutOutputDeliversNothing(t *testing.T) {
 	var executor mirroringJobExecutor
-	result, tool := runCommandJobResult(t, &executor, "true")
+	result, tool := runCommandJobResult(t, &executor, "exit 0")
 	if !result.Silent || result.Status != turnresult.Completed {
 		t.Fatalf("result = %+v, want a silent completed run", result)
 	}
