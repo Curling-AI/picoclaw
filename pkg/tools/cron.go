@@ -1088,7 +1088,8 @@ func notifyCondition(notifyWhen string) string {
 	}
 	return "- Condition: the user wants this run's result only when this holds: " + strconv.Quote(notifyWhen) +
 		". Check it against what this run found; when it does not hold, there is nothing to deliver. " +
-		"When you build the script, make it check the condition and print nothing when it does not hold.\n"
+		"When you build the script, make it check the condition and print nothing when it does not hold; " +
+		"the user may have changed the condition since, so when the script checks another one, fix the script first.\n"
 }
 
 func (t *CronTool) executePrompt(ctx context.Context, request turnresult.Request) (turnresult.Result, error) {

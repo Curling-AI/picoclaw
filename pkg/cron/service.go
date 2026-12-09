@@ -1061,7 +1061,7 @@ func samePayload(a, b CronPayload) bool {
 	return a.Kind == b.Kind && a.Message == b.Message && a.Command == b.Command &&
 		a.Channel == b.Channel && a.To == b.To && a.Model == b.Model &&
 		a.LoopSlug == b.LoopSlug && a.RoundKind == b.RoundKind && a.GoalID == b.GoalID &&
-		slices.Equal(a.Connectors, b.Connectors)
+		a.NotifyWhen == b.NotifyWhen && slices.Equal(a.Connectors, b.Connectors)
 }
 
 func sameSchedule(a, b CronSchedule) bool {
