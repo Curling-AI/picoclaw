@@ -312,7 +312,11 @@ func (m *Manager) ConnectServer(
 ) error {
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, name, cfg, 0, nil)
 	conn, err := connectServerFunc(ctx, name, cfg)
-	m.recordListTurnedAway(name, err)
+	// A handshake cut by its own cancel (a reload replacing the retry loop)
+	// says nothing about the server, so it keeps what it was.
+	if err == nil || ctx.Err() == nil {
+		m.recordListTurnedAway(name, err)
+	}
 	if err != nil {
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, cfg, 0, err)
 		return err

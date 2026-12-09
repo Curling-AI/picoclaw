@@ -108,12 +108,14 @@ type listRetryRound struct {
 }
 
 // ToolsListRetryAt reports whether name's tools/list was turned away by the
-// transport and is waiting to be retried, and when the next try runs: the end
-// of its hold, or the retry loop's next round (while a round runs, the
-// earliest the next one can come). It only reads, so it never draws a hold.
-// False means there is no quota to wait out: the server connected, failed any
-// other way, or was turned away for transientRetryMax rounds of its own, which
-// a saturated quota does not explain (MST-683).
+// transport and is waiting to be retried, and when the next try is expected:
+// the end of its hold or the retry loop's next round, and never sooner than
+// half the transient interval from now, the shortest gap between two rounds
+// (a running round or a loop busy with another track has no time ahead of
+// its own). It only reads, so it never draws a hold. False means there is no
+// quota to wait out: the server connected, failed any other way, or was
+// turned away for transientRetryMax rounds of its own, which a saturated quota
+// does not explain (MST-683).
 func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -124,13 +126,14 @@ func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool)
 	if retry.rounds >= transientRetryMax {
 		return time.Time{}, false
 	}
-	if until, ok := m.listHeldUntil[name]; ok && until.After(now) {
-		return until, true
+	at := now.Add(transientRetryInterval / 2)
+	if until, ok := m.listHeldUntil[name]; ok && until.After(at) {
+		at = until
 	}
-	if retry.next.After(now) {
-		return retry.next, true
+	if retry.next.After(at) {
+		at = retry.next
 	}
-	return now, true
+	return at, true
 }
 
 // scheduleRetry records when the turned-away servers among names are tried next.
@@ -256,7 +259,8 @@ func (m *Manager) retryRound(
 ) bool {
 	track.attempt++
 	attempt := track.attempt
-	// While the round runs, a caller hears the earliest the next can come.
+	// While the round runs, a caller hears an estimate of the next one: about
+	// a transient interval out.
 	m.scheduleRetry(track.names, time.Now().Add(transientRetryInterval))
 	transient := false
 	still := track.names[:0]

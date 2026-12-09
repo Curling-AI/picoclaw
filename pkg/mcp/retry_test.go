@@ -1004,8 +1004,9 @@ func TestToolsListRetryAtFollowsTheHoldUntilTheServerConnects(t *testing.T) {
 		t.Fatal("a server never connected reads as turned away")
 	}
 	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
-	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.Equal(now) {
-		t.Fatalf("before the hold is drawn: (%v, %v), want now, turned away", at.Sub(now), turnedAway)
+	floor := transientRetryInterval / 2
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.Equal(now.Add(floor)) {
+		t.Fatalf("before the hold is drawn: (%v, %v), want the shortest gap between rounds", at.Sub(now), turnedAway)
 	}
 	release, _ := mgr.holdRelease("gmail", now)
 	if !release.After(now) {
@@ -1015,8 +1016,8 @@ func TestToolsListRetryAtFollowsTheHoldUntilTheServerConnects(t *testing.T) {
 		t.Errorf("during the hold: (%v, %v), want the release", at.Sub(now), turnedAway)
 	}
 	after := release.Add(time.Second)
-	if at, turnedAway := mgr.ToolsListRetryAt("gmail", after); !turnedAway || !at.Equal(after) {
-		t.Errorf("after the hold: (%v, %v), want now on the transient pace", at.Sub(after), turnedAway)
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", after); !turnedAway || !at.Equal(after.Add(floor)) {
+		t.Errorf("after the hold: (%v, %v), want the shortest gap between rounds", at.Sub(after), turnedAway)
 	}
 
 	failure = nil
@@ -1102,19 +1103,28 @@ func TestToolsListRetryAtReportsTheNextRoundAfterTheHold(t *testing.T) {
 	runRetryLoop(t, mgr, cfg, "gmail")
 
 	// The first round fails on the transient pace: the next one is drawn in
-	// [30 min, 90 min) with the interval at an hour.
+	// [30 min, 90 min) with the interval at an hour, and recorded as it ends.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		now := time.Now()
-		if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); turnedAway && at.After(now.Add(10*time.Minute)) {
-			if at.Before(now.Add(25 * time.Minute)) {
-				t.Fatalf("next round in %v, want the drawn transient delay (30-90 min)", at.Sub(now))
+		mgr.mu.RLock()
+		retry := mgr.listRetry["gmail"]
+		mgr.mu.RUnlock()
+		if retry.rounds == 1 {
+			now := time.Now()
+			if retry.next.Before(now.Add(25 * time.Minute)) {
+				t.Fatalf(
+					"next round recorded %v ahead, want the drawn transient delay (30-90 min)",
+					retry.next.Sub(now),
+				)
+			}
+			if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || at.Before(retry.next) {
+				t.Fatalf("ToolsListRetryAt = (%v, %v), want the recorded round", at.Sub(now), turnedAway)
 			}
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("after the first round the retry time never moved past now")
+	t.Fatal("the first round was never recorded")
 }
 
 // A tools/list the transport keeps turning away for transientRetryMax rounds
@@ -1216,6 +1226,8 @@ func TestToolsListRetryAtCountsOnlyTurnedAwayRounds(t *testing.T) {
 	for time.Now().Before(deadline) {
 		now := time.Now()
 		if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); turnedAway && at.After(now.Add(25*time.Minute)) {
+			// On the slow pace (1ms here) more calls would land meanwhile.
+			time.Sleep(20 * time.Millisecond)
 			if got := calls.Load(); got != initializeFailures+2 {
 				t.Errorf("calls = %d, want the fast pace to hold the loop after the first rejection", got)
 			}
@@ -1363,5 +1375,154 @@ func TestCountTurnedAwayRoundKeepsAnyFastRoundLeft(t *testing.T) {
 	mgr.mu.RUnlock()
 	if recorded {
 		t.Error("a server refused at initialize got a retry entry")
+	}
+}
+
+// A loop canceled mid-handshake (a config reload replaced it) leaves the
+// server as it was: still turned away, with the rounds it had.
+func TestToolsListRetryAtSurvivesALoopCanceledMidHandshake(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalInterval := transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	transientRetryInterval = time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		transientRetryInterval = originalInterval
+	})
+	const quickRounds = 3
+	inRound := make(chan struct{})
+	var calls atomic.Int32
+	connectServerFunc = func(ctx context.Context, _ string, _ config.MCPServerConfig) (*ServerConnection, error) {
+		if calls.Add(1) <= quickRounds+1 {
+			return nil, toolsListRejection()
+		}
+		close(inRound)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	stop := runRetryLoop(t, mgr, cfg, "gmail")
+
+	<-inRound
+	stop()
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); !turnedAway {
+		t.Fatal("canceling the loop mid-handshake cleared the quota rejection")
+	}
+	mgr.mu.RLock()
+	rounds := mgr.listRetry["gmail"].rounds
+	mgr.mu.RUnlock()
+	if rounds != quickRounds {
+		t.Errorf("rounds = %d after the cancel, want the %d it had", rounds, quickRounds)
+	}
+}
+
+// One goroutine runs both tracks: while a round of the other track hangs, a
+// held server whose release has passed still reads a time ahead.
+func TestToolsListRetryAtStaysAheadWhileTheOtherTrackHangs(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalSchedule := retryBackoffSchedule
+	setToolsListRetryHold(t, 30*time.Millisecond, time.Millisecond)
+	retryBackoffSchedule = []time.Duration{time.Millisecond}
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		retryBackoffSchedule = originalSchedule
+	})
+	inRound := make(chan struct{})
+	var looping atomic.Bool
+	connectServerFunc = func(ctx context.Context, name string, _ config.MCPServerConfig) (*ServerConnection, error) {
+		if name == "gmail" {
+			return nil, toolsListRejection()
+		}
+		if !looping.Load() {
+			return nil, errors.New(`failed to connect: calling "initialize": unauthorized`)
+		}
+		close(inRound)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	_ = mgr.ConnectServer(context.Background(), "calendar", cfg)
+	looping.Store(true)
+	runRetryLoop(t, mgr, cfg, "gmail", "calendar")
+
+	<-inRound
+	time.Sleep(60 * time.Millisecond)
+	now := time.Now()
+	if at, turnedAway := mgr.ToolsListRetryAt("gmail", now); !turnedAway || !at.After(now) {
+		t.Fatalf("past its release, behind a hanging round: (%v, %v), want a time ahead", at.Sub(now), turnedAway)
+	}
+}
+
+// A round longer than the estimate written at its start (two handshakes that
+// run long) still never reads "now".
+func TestToolsListRetryAtStaysAheadThroughALongRound(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	originalInterval := transientRetryInterval
+	setToolsListRetryHold(t, time.Millisecond, time.Millisecond)
+	transientRetryInterval = 20 * time.Millisecond
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+		transientRetryInterval = originalInterval
+	})
+	inRound := make(chan struct{})
+	var looping atomic.Bool
+	var once sync.Once
+	connectServerFunc = func(ctx context.Context, _ string, _ config.MCPServerConfig) (*ServerConnection, error) {
+		if looping.Load() {
+			once.Do(func() { close(inRound) })
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-ctx.Done():
+			}
+		}
+		return nil, toolsListRejection()
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+	_ = mgr.ConnectServer(context.Background(), "sheets", cfg)
+	looping.Store(true)
+	runRetryLoop(t, mgr, cfg, "gmail", "sheets")
+
+	<-inRound
+	time.Sleep(60 * time.Millisecond)
+	now := time.Now()
+	for _, name := range []string{"gmail", "sheets"} {
+		if at, turnedAway := mgr.ToolsListRetryAt(name, now); !turnedAway || !at.After(now) {
+			t.Errorf("%s 60ms into a long round: (%v, %v), want a time ahead", name, at.Sub(now), turnedAway)
+		}
+	}
+}
+
+// A handshake that completes even as its context is canceled connected the
+// server: it no longer reads as turned away.
+func TestToolsListRetryAtClearsAServerThatConnectedAsItsLoopWasCanceled(t *testing.T) {
+	originalConnectServerFunc := connectServerFunc
+	t.Cleanup(func() {
+		connectServerFunc = originalConnectServerFunc
+	})
+	var failure error = toolsListRejection()
+	connectServerFunc = func(_ context.Context, name string, cfg config.MCPServerConfig) (*ServerConnection, error) {
+		if failure != nil {
+			return nil, failure
+		}
+		return &ServerConnection{Name: name, Config: cfg}, nil
+	}
+	mgr := NewManager()
+	cfg := config.MCPServerConfig{Enabled: true, Type: "http", URL: "http://example.test/mcp"}
+	_ = mgr.ConnectServer(context.Background(), "gmail", cfg)
+
+	failure = nil
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mgr.ConnectServer(canceled, "gmail", cfg); err != nil {
+		t.Fatalf("ConnectServer: %v", err)
+	}
+	if _, turnedAway := mgr.ToolsListRetryAt("gmail", time.Now()); turnedAway {
+		t.Error("a connected server still reads as turned away")
 	}
 }
