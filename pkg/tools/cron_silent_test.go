@@ -94,4 +94,11 @@ func TestCronCommandWithoutOutputDeliversNothing(t *testing.T) {
 	if result.Silent || len(printing.mirrored) != 1 {
 		t.Fatalf("result = %+v, mirrored %d, want a delivered run", result, len(printing.mirrored))
 	}
+
+	// A command that prints the empty-output placeholder itself printed something.
+	var literal mirroringJobExecutor
+	result, _ = runCommandJobResult(t, &literal, "printf '(no output)'")
+	if result.Silent || len(literal.mirrored) != 1 {
+		t.Fatalf("result = %+v, mirrored %d, want the literal output delivered", result, len(literal.mirrored))
+	}
 }

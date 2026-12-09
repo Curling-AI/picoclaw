@@ -874,7 +874,7 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		// exec calls, so what the command delivers on its own (a script posting
 		// to the chat's API) is traced back to this run.
 		result := t.execTool.Execute(WithToolSessionContext(ctx, "", sessionKey, nil), args)
-		if !result.IsError && result.ForLLM == noCommandOutput && ctx.Err() == nil {
+		if !result.IsError && result.NoOutput && ctx.Err() == nil {
 			// A command that printed nothing has nothing to deliver: no message
 			// saying so, and no alert. (seucaranguejo fork)
 			logger.InfoCF("cron", "Automation run had nothing to deliver",

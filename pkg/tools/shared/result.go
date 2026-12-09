@@ -60,6 +60,11 @@ type ToolResult struct {
 	// (seucaranguejo fork)
 	OutcomeUnknown bool `json:"-"`
 
+	// NoOutput marks a command (exec) that ran and printed nothing, which
+	// ForLLM shows as a placeholder a command could also print.
+	// (seucaranguejo fork)
+	NoOutput bool `json:"-"`
+
 	// MCPAccount says what a connector's answer revealed about its account.
 	MCPAccount MCPAccountSignal `json:"-"`
 
