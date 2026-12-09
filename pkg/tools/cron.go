@@ -982,7 +982,7 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	// The items start with "- ", not "•": the model copied the "•" into its
 	// replies, and the web chat only renders "- " lines as a list.
 	// (seucaranguejo fork — MST-1116)
-	message := fmt.Sprintf("[Scheduled run of cron job %q]\n%s\n\n"+
+	message := fmt.Sprintf("[Scheduled run of cron job %q]\n%s\n\n%s"+
 		"(System note: this is a routine scheduled run.\n"+
 		"- Reproducibility: in your FIRST tool call, execute `bash scripts/%s/run.sh` directly — do "+
 		"NOT test for it, read it, or list directories first. If it runs, report only what changed "+
@@ -998,7 +998,8 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		"- Notes: do NOT record routine runs in the daily notes. Only write a note when the run "+
 		"produced a genuinely new fact the user would care about; never use the daily notes as a "+
 		"state store.)",
-		job.Name, job.Payload.Message, job.ID, job.ID, notifyCondition(job.Payload.NotifyWhen))
+		job.Name, job.Payload.Message, notifyCondition(job.Payload.NotifyWhen), job.ID, job.ID,
+		notifyConditionNote(job.Payload.NotifyWhen))
 
 	// A scheduled run is a task of its own; one a turn asked for stays in that turn's.
 	if protocoltypes.TaskIDFromContext(ctx) == "" {
@@ -1081,15 +1082,25 @@ func (t *CronTool) sentWithMessageTool(sessionKey string) bool {
 	return !ok || sender.SentWithMessageTool(sessionKey)
 }
 
-// notifyCondition is the run note's item for a job's notify_when.
+// notifyCondition is the run's line with a job's notify_when, in the user's
+// words. It stays outside the system note, whose size the privacy export
+// bounds (ethos internal/privacy).
 func notifyCondition(notifyWhen string) string {
 	if notifyWhen == "" {
 		return ""
 	}
-	return "- Condition: the user wants this run's result only when this holds: " + strconv.Quote(notifyWhen) +
-		". Check it against what this run found; when it does not hold, there is nothing to deliver. " +
-		"When you build the script, make it check the condition and print nothing when it does not hold; " +
-		"the user may have changed the condition since, so when the script checks another one, fix the script first.\n"
+	return "Deliver only when: " + strconv.Quote(notifyWhen) + "\n\n"
+}
+
+// notifyConditionNote is the system note's item for a job with a notify_when.
+func notifyConditionNote(notifyWhen string) string {
+	if notifyWhen == "" {
+		return ""
+	}
+	return "- Condition: the user wants this run's result only when the \"Deliver only when\" condition " +
+		"above holds. Check it against what this run found; when it does not hold, there is nothing to " +
+		"deliver. Keep the condition out of the script: the script prints what it found and you check the " +
+		"condition at every run, since the user may change it.\n"
 }
 
 func (t *CronTool) executePrompt(ctx context.Context, request turnresult.Request) (turnresult.Result, error) {

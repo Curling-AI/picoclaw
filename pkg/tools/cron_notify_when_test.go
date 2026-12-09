@@ -64,9 +64,11 @@ func TestAutomationRunNoteCarriesTheJobCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := executor.request.Content
-	want := `- Condition: the user wants this run's result only when this holds: "abaixo de R$ 3.000".`
-	if !strings.Contains(prompt, want) {
-		t.Fatalf("prompt lacks the condition:\n%s", prompt)
+	note := strings.Index(prompt, "(System note:")
+	condition := strings.Index(prompt, `Deliver only when: "abaixo de R$ 3.000"`)
+	// The user's words stay out of the system note, whose size the privacy export bounds.
+	if condition < 0 || condition > note || !strings.Contains(prompt[note:], "- Condition: ") {
+		t.Fatalf("prompt lacks the condition before the note and its item in it:\n%s", prompt)
 	}
 	// ethos/internal/privacy/redact.go finds the note by its last words.
 	if !strings.HasSuffix(prompt, "never use the daily notes as a state store.)") {
