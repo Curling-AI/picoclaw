@@ -169,11 +169,24 @@ func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
 				return true
 			}
 		}
-		// Only an inbound message gets a path tag; the same text in a tool
-		// output or a reply swapped the whole turn to the vision model.
-		if msg.Role == "user" && resolvedImagePathTagRegex.MatchString(msg.Content) {
+		if isInboundUserMessage(msg) && resolvedImagePathTagRegex.MatchString(msg.Content) {
 			return true
 		}
+	}
+	return false
+}
+
+// isInboundUserMessage reports whether msg is what the person sent, the only
+// message that gets a path tag. Tool output, subagent results and runtime
+// notes reach the turn too, some as role user; the same text in them swapped
+// the whole turn to the vision model. (seucaranguejo fork)
+func isInboundUserMessage(msg providers.Message) bool {
+	if msg.Role != "user" {
+		return false
+	}
+	switch PromptSourceID(msg.PromptSource) {
+	case PromptSourceUserMessage, PromptSourceSteering:
+		return true
 	}
 	return false
 }
