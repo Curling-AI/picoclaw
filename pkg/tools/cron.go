@@ -60,10 +60,11 @@ type toolFeedbackDismisser interface {
 	DismissToolFeedback(ctx context.Context, channel, chatID string)
 }
 
-// messageToolSender reports whether a run sent a message with the message
-// tool (agent.AgentLoop). (seucaranguejo fork)
-type messageToolSender interface {
-	SentWithMessageTool(sessionKey string) bool
+// toolDeliveryReporter reports whether a tool of a run delivered something to
+// the chat: a message tool send, or a tool's output put in the chat on its own,
+// such as send_file's file (agent.AgentLoop). (seucaranguejo fork)
+type toolDeliveryReporter interface {
+	DeliveredByTool(sessionKey string) bool
 }
 
 // undeliveredReporter reports the messages a run sent with the message tool
@@ -1026,6 +1027,8 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	if reporter, ok := t.executor.(undeliveredReporter); ok {
 		undelivered = reporter.TakeUndelivered(sessionKey)
 	}
+	// Read even when the run failed: the executor keeps the record until then.
+	deliveredByTool := t.deliveredByTool(sessionKey)
 	if err != nil {
 		return result, err
 	}
@@ -1049,9 +1052,10 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	}
 	result.Content = delivery
 	// Silent only when the run said NO_REPLY and sent nothing else on its own:
-	// a message it sent with the message tool is a delivery too.
+	// a message sent with the message tool, or a file sent with send_file, is a
+	// delivery too.
 	result.Silent = result.Status == turnresult.Completed && delivery == "" && answer != "" &&
-		!t.sentWithMessageTool(sessionKey)
+		!deliveredByTool
 	if result.Content != "" {
 		t.executor.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, result.Content)
 	} else if dismisser, ok := t.executor.(toolFeedbackDismisser); ok {
@@ -1074,12 +1078,12 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	return result, nil
 }
 
-// sentWithMessageTool reports whether the run of sessionKey sent a message with
-// the message tool. An executor that cannot tell counts as having sent one, so
-// its runs are never silent.
-func (t *CronTool) sentWithMessageTool(sessionKey string) bool {
-	sender, ok := t.executor.(messageToolSender)
-	return !ok || sender.SentWithMessageTool(sessionKey)
+// deliveredByTool reports whether a tool of the run of sessionKey delivered
+// something to the chat. An executor that cannot tell counts as having
+// delivered, so its runs are never silent.
+func (t *CronTool) deliveredByTool(sessionKey string) bool {
+	reporter, ok := t.executor.(toolDeliveryReporter)
+	return !ok || reporter.DeliveredByTool(sessionKey)
 }
 
 // notifyCondition is the run's line with a job's notify_when, in the user's

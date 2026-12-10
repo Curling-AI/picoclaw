@@ -11,14 +11,14 @@ import (
 	"github.com/sipeed/picoclaw/pkg/turnresult"
 )
 
-// sendingJobExecutor reports whether the run sent a message with the message
-// tool, as agent.AgentLoop does.
+// sendingJobExecutor reports whether a tool of the run delivered something, as
+// agent.AgentLoop does.
 type sendingJobExecutor struct {
 	typedJobExecutor
 	sent bool
 }
 
-func (e *sendingJobExecutor) SentWithMessageTool(string) bool { return e.sent }
+func (e *sendingJobExecutor) DeliveredByTool(string) bool { return e.sent }
 
 // A run is silent, so the user gets no "completed" alert, only when it said
 // NO_REPLY and delivered nothing else. (seucaranguejo fork)
@@ -31,7 +31,7 @@ func TestAutomationRunIsSilentOnlyWhenItDeliversNothing(t *testing.T) {
 		silent bool
 	}{
 		{"nothing to deliver", turnresult.Completed, "NO_REPLY", false, true},
-		{"sent with the message tool", turnresult.Completed, "NO_REPLY", true, false},
+		{"delivered by a tool", turnresult.Completed, "NO_REPLY", true, false},
 		{"news", turnresult.Completed, "Passagem GRU-LIS por R$ 2.890", false, false},
 		{"token mixed with news", turnresult.Completed, "NO_REPLY\nPassagem por R$ 2.890", false, false},
 		{"empty answer", turnresult.Completed, "", false, false},
@@ -47,7 +47,7 @@ func TestAutomationRunIsSilentOnlyWhenItDeliversNothing(t *testing.T) {
 	}
 }
 
-// An executor that cannot tell whether the message tool sent never makes a run silent.
+// An executor that cannot tell whether a tool delivered never makes a run silent.
 func TestAutomationRunIsNotSilentWhenTheExecutorCannotTellWhatItSent(t *testing.T) {
 	if got, _ := runAutomation(t, turnresult.Completed, "NO_REPLY"); got.Silent {
 		t.Fatalf("result = %+v, want not silent", got)
