@@ -65,6 +65,10 @@ type AgentLoop struct {
 	// sessão e consumido no próximo turno. (seucaranguejo fork)
 	pendingModelTier sync.Map
 	pendingStops     sync.Map
+	// toolDeliveries holds the automation runs whose tools put something in
+	// the chat on their own (send_file, send_tts), until DeliveredByTool reads
+	// them. (seucaranguejo fork)
+	toolDeliveries sync.Map
 	// undecidedAgents are the agents already warned that their provider cannot
 	// answer the decision model. (seucaranguejo fork)
 	undecidedAgents sync.Map

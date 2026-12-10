@@ -86,15 +86,28 @@ func (al *AgentLoop) TakeUndelivered(sessionKey string) error {
 	return errors.Join(undelivered...)
 }
 
-// SentWithMessageTool reports whether the run of sessionKey sent a message with
-// the message tool: such a run delivered something even when its answer was
-// NO_REPLY. (seucaranguejo fork)
-func (al *AgentLoop) SentWithMessageTool(sessionKey string) bool {
-	sent := false
+// noteToolDelivery records that a tool of an automation run put its output in
+// the chat on its own: a file from send_file, the audio and text of send_tts.
+// Such a run delivered something even when its answer is NO_REPLY. Only a
+// run's own session is recorded, one entry per run until DeliveredByTool reads
+// it. (seucaranguejo fork)
+func (al *AgentLoop) noteToolDelivery(ts *turnState) {
+	if ts.isCronRunMainTurn() {
+		al.toolDeliveries.Store(ts.sessionKey, struct{}{})
+	}
+}
+
+// DeliveredByTool reports whether a tool of the run of sessionKey delivered
+// something to the chat: a message sent with the message tool, or a tool's
+// output put in the chat on its own (noteToolDelivery). Such a run delivered
+// something even when its answer was NO_REPLY. It reads the run's record of
+// the latter once. (seucaranguejo fork)
+func (al *AgentLoop) DeliveredByTool(sessionKey string) bool {
+	_, delivered := al.toolDeliveries.LoadAndDelete(sessionKey)
 	al.GetRegistry().ForEachTool("message", func(tool tools.Tool) {
 		if mt, ok := tool.(*tools.MessageTool); ok && mt.HasSentInRound(sessionKey) {
-			sent = true
+			delivered = true
 		}
 	})
-	return sent
+	return delivered
 }
