@@ -258,6 +258,86 @@ func TestAutomationRunThatDeliversNothingDismissesToolFeedback(t *testing.T) {
 	}
 }
 
+// mediaChannelManager records the media a turn sends, failing each send with err.
+type mediaChannelManager struct {
+	recordingChannelManager
+	err  error
+	sent []bus.OutboundMediaMessage
+}
+
+func (m *mediaChannelManager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) error {
+	m.sent = append(m.sent, msg)
+	return m.err
+}
+
+// A file the run sent with send_file reached the chat: the run delivered
+// something though its answer was NO_REPLY, so it is not silent and the user
+// gets the "completed" alert. A file that did not go out delivered nothing.
+// send_file runs next to another tool so the turn goes on to the answer.
+// (seucaranguejo fork)
+func TestAutomationRunThatSentAFileIsNotSilent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		silent  bool
+	}{
+		{"file delivered", nil, false},
+		{"file not delivered", errors.New("chat not found"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.Workspace = t.TempDir()
+			for name, content := range map[string]string{"README.md": "vagas", "relatorio.txt": "3 vagas"} {
+				path := filepath.Join(cfg.Agents.Defaults.Workspace, name)
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+			}
+			msgBus := bus.NewMessageBus()
+			al := NewAgentLoop(cfg, msgBus, &scriptedProvider{script: []providers.LLMResponse{
+				{ToolCalls: []providers.ToolCall{
+					{
+						ID: "call-1", Type: "function", Name: "send_file",
+						Arguments: map[string]any{"path": "relatorio.txt"},
+					},
+					{ID: "call-2", Type: "function", Name: "read_file", Arguments: map[string]any{"path": "README.md"}},
+				}},
+				{Content: "NO_REPLY"},
+			}})
+			t.Cleanup(al.Close)
+			al.SetMediaStore(media.NewFileMediaStore())
+			manager := &mediaChannelManager{err: tc.sendErr}
+			al.channelManager = manager
+			cronTool, err := tools.NewCronTool(
+				cron.NewCronService(filepath.Join(t.TempDir(), "cron.json"), nil),
+				al, msgBus, cfg.Agents.Defaults.Workspace, true, 0, cfg,
+			)
+			if err != nil {
+				t.Fatalf("NewCronTool: %v", err)
+			}
+			var job cron.CronJob
+			job.ID = "job-1"
+			job.Name = "Novas vagas"
+			job.Payload.Channel = "telegram"
+			job.Payload.To = "chat-1"
+			job.Payload.Message = "me mande o relatório de vagas"
+
+			result, err := cronTool.ExecuteJobWithResult(context.Background(), cron.Execution{
+				Progress: nil, RunID: uuid.NewString(), Trigger: cron.Scheduled, Job: &job,
+			})
+			if err != nil {
+				t.Fatalf("ExecuteJobWithResult: %v", err)
+			}
+			if len(manager.sent) != 1 {
+				t.Fatalf("sent %d media messages, want the file", len(manager.sent))
+			}
+			if result.Status != turnresult.Completed || result.Silent != tc.silent {
+				t.Fatalf("result = %+v, want completed with silent %v", result, tc.silent)
+			}
+		})
+	}
+}
+
 // newEndedRunLoop is an agent whose automation run, delivered to Telegram chat
 // 123 (conversation mirrorChatSession), has ended: the run's session holds its
 // note and its answer.

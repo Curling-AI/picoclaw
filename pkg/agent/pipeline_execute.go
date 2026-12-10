@@ -253,6 +253,7 @@ toolLoop:
 							},
 							Content: hookResult.ForUser,
 						})
+						al.noteToolDelivery(ts)
 					}
 
 					if len(hookResult.Media) > 0 && hookResult.ResponseHandled {
@@ -299,10 +300,12 @@ toolLoop:
 									handledAttachments,
 									buildProviderAttachments(al.mediaStore, hookResult.Media)...,
 								)
+								al.noteToolDelivery(ts)
 							}
 						} else if al.bus != nil {
 							al.bus.PublishOutboundMedia(ctx, outboundMedia)
 							hookResult.ResponseHandled = false
+							al.noteToolDelivery(ts)
 						}
 					}
 
@@ -717,10 +720,12 @@ toolLoop:
 						handledAttachments,
 						buildProviderAttachments(al.mediaStore, toolResult.Media)...,
 					)
+					al.noteToolDelivery(ts)
 				}
 			} else if al.bus != nil {
 				al.bus.PublishOutboundMedia(ctx, outboundMedia)
 				toolResult.ResponseHandled = false
+				al.noteToolDelivery(ts)
 			}
 		}
 
@@ -742,6 +747,7 @@ toolLoop:
 		}
 		if shouldSendForUser {
 			al.bus.PublishOutbound(ctx, outboundMessageForTurn(ts, toolResult.ForUser))
+			al.noteToolDelivery(ts)
 			logger.DebugCF("agent", "Sent tool result to user",
 				map[string]any{
 					"tool":        toolName,

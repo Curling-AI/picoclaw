@@ -19,6 +19,10 @@ const (
 type Result struct {
 	Status  Status
 	Content string
+	// Silent marks a completed automation run that chose to deliver nothing to
+	// the user: no chat message, so no "completed" alert either.
+	// (seucaranguejo fork)
+	Silent bool
 }
 
 type Request struct {

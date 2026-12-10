@@ -59,6 +59,13 @@ type toolFeedbackDismisser interface {
 	DismissToolFeedback(ctx context.Context, channel, chatID string)
 }
 
+// toolDeliveryReporter reports whether a tool of a run delivered something to
+// the chat: a message tool send, or a tool's output put in the chat on its own,
+// such as send_file's file (agent.AgentLoop). (seucaranguejo fork)
+type toolDeliveryReporter interface {
+	DeliveredByTool(sessionKey string) bool
+}
+
 // undeliveredReporter reports the messages a run sent with the message tool
 // that did not go out (agent.AgentLoop). (seucaranguejo fork)
 type undeliveredReporter interface {
@@ -159,7 +166,7 @@ IMPORTANT: When user asks to be reminded or scheduled, you MUST call this tool.
 Use 'at_seconds' for one-time reminders (e.g., 'remind me in 10 minutes' → at_seconds=600). 
 Use 'every_seconds' ONLY for recurring tasks (e.g., 'every 2 hours' → every_seconds=7200). 
 Use 'cron_expr' for complex recurring schedules.
-Use 'command' to execute shell commands directly.
+Use 'command' to execute shell commands directly. A command job delivers only when the command prints something: a check that finds nothing prints nothing, and the run sends no message and no alert.
 To CHANGE what a recurring job does, use 'list' then 'get' to find its id.
 Recurring jobs may keep a reproducible script at scripts/<id>/run.sh — read/edit that script to change the behavior.`
 	if minimum := t.cronService.MinInterval(); minimum > 0 {
@@ -868,6 +875,13 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		// exec calls, so what the command delivers on its own (a script posting
 		// to the chat's API) is traced back to this run.
 		result := t.execTool.Execute(WithToolSessionContext(ctx, "", sessionKey, nil), args)
+		if !result.IsError && result.NoOutput && ctx.Err() == nil {
+			// A command that printed nothing has nothing to deliver: no message
+			// saying so, and no alert. (seucaranguejo fork)
+			logger.InfoCF("cron", "Automation run had nothing to deliver",
+				map[string]any{"job_id": job.ID, "session_key": sessionKey, "channel": channel})
+			return turnresult.Result{Status: turnresult.Completed, Content: "", Silent: true}, nil
+		}
 		var output string
 		if result.IsError {
 			output = fmt.Sprintf("Error executing scheduled command: %s", result.ForLLM)
@@ -975,6 +989,8 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	if reporter, ok := t.executor.(undeliveredReporter); ok {
 		undelivered = reporter.TakeUndelivered(sessionKey)
 	}
+	// Read even when the run failed: the executor keeps the record until then.
+	deliveredByTool := t.deliveredByTool(sessionKey)
 	if err != nil {
 		return result, err
 	}
@@ -982,20 +998,26 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 	// The answer is the delivery: NO_REPLY is not delivered, the text around
 	// it is. The status stays the turn's. (seucaranguejo fork — MST-795; the
 	// gate is adapted from picoclaw#128)
-	delivery, mixed := AutomationDelivery(result.Content)
+	answer := result.Content
+	delivery, mixed := AutomationDelivery(answer)
 	switch {
-	case delivery == "" && result.Content != "":
+	case delivery == "" && answer != "":
 		logger.InfoCF("cron", "Automation run had nothing to deliver",
 			map[string]any{"job_id": job.ID, "session_key": sessionKey, "channel": channel})
 	case mixed:
 		logger.WarnCF("cron", "Automation answer mixed NO_REPLY with text; delivering the text", map[string]any{
 			"job_id":          job.ID,
 			"channel":         channel,
-			"answer_chars":    len(result.Content),
+			"answer_chars":    len(answer),
 			"delivered_chars": len(delivery),
 		})
 	}
 	result.Content = delivery
+	// Silent only when the run said NO_REPLY and sent nothing else on its own:
+	// a message sent with the message tool, or a file sent with send_file, is a
+	// delivery too.
+	result.Silent = result.Status == turnresult.Completed && delivery == "" && answer != "" &&
+		!deliveredByTool
 	if result.Content != "" {
 		t.executor.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, result.Content)
 	} else if dismisser, ok := t.executor.(toolFeedbackDismisser); ok {
@@ -1016,6 +1038,14 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 		return turnresult.Result{Status: turnresult.Failed, Content: result.Content}, undelivered
 	}
 	return result, nil
+}
+
+// deliveredByTool reports whether a tool of the run of sessionKey delivered
+// something to the chat. An executor that cannot tell counts as having
+// delivered, so its runs are never silent.
+func (t *CronTool) deliveredByTool(sessionKey string) bool {
+	reporter, ok := t.executor.(toolDeliveryReporter)
+	return !ok || reporter.DeliveredByTool(sessionKey)
 }
 
 func (t *CronTool) executePrompt(ctx context.Context, request turnresult.Request) (turnresult.Result, error) {
