@@ -74,4 +74,17 @@ func TestAutomationRunNoteCarriesTheJobCondition(t *testing.T) {
 	if !strings.HasSuffix(prompt, "never use the daily notes as a state store.)") {
 		t.Fatalf("prompt no longer ends where the privacy export looks for it:\n%s", prompt)
 	}
+	// The Reproducibility item has what the script prints sent with the message
+	// tool; under a condition that does not hold, nothing is sent and the run
+	// ends silent.
+	item := prompt[note+strings.Index(prompt[note:], "- Condition: "):]
+	item = item[:strings.Index(item, "\n")]
+	if !strings.Contains(item, "send nothing with the message tool") ||
+		!strings.Contains(item, "answer exactly NO_REPLY") {
+		t.Fatalf("condition item does not keep the run from sending when it does not hold:\n%s", item)
+	}
+	// ethos/internal/privacy/redact.go redacts a note of up to 3000 bytes.
+	if size := len(prompt) - note; size > 3000 {
+		t.Fatalf("system note has %d bytes, more than the privacy export redacts", size)
+	}
 }

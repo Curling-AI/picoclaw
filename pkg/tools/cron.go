@@ -1097,14 +1097,18 @@ func notifyCondition(notifyWhen string) string {
 }
 
 // notifyConditionNote is the system note's item for a job with a notify_when.
+// It overrides the Reproducibility item, by which what the script prints is
+// sent with the message tool: a send would reach the chat, and keep the run
+// from being silent, when the condition does not hold.
 func notifyConditionNote(notifyWhen string) string {
 	if notifyWhen == "" {
 		return ""
 	}
 	return "- Condition: the user wants this run's result only when the \"Deliver only when\" condition " +
-		"above holds. Check it against what this run found; when it does not hold, there is nothing to " +
-		"deliver. Keep the condition out of the script: the script prints what it found and you check the " +
-		"condition at every run, since the user may change it.\n"
+		"above holds. Keep the condition out of the script: the script prints what it found, not messages " +
+		"to send, and you check the condition at every run, since the user may change it. When it does " +
+		"not hold, there is nothing to deliver: send nothing with the message tool and answer exactly " +
+		noReplyToken + ".\n"
 }
 
 func (t *CronTool) executePrompt(ctx context.Context, request turnresult.Request) (turnresult.Result, error) {
