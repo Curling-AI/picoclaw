@@ -2342,6 +2342,7 @@ func TestShellTool_SessionFilesBlocked(t *testing.T) {
 		"rm sessions/[s]*",
 		"rm -f sessions/sk_v1_abc.jsonl.pub*",
 		"unlink sessions/sk_v1_abc.jsonl.public",
+		"command rm -f sessions/sk_v1_abc.jsonl.public",
 		"sleep 1 & rm sessions/sk_v1_abc.jsonl",
 		// What runs when the cd fails runs where the shell stayed.
 		"cd tmp/proj && ls || rm -f sessions/sk_v1_abc.jsonl",

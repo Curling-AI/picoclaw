@@ -295,7 +295,9 @@ var interpreters = map[string]bool{
 }
 
 // commandWrappers run the command that follows them.
-var commandWrappers = map[string]bool{"sudo": true, "env": true, "exec": true, "nohup": true, "time": true}
+var commandWrappers = map[string]bool{
+	"sudo": true, "env": true, "exec": true, "nohup": true, "time": true, "command": true,
+}
 
 // scriptsNamed lists the files a command may run: what it names with a script
 // extension, the file an interpreter is handed, and each stage's own program,
