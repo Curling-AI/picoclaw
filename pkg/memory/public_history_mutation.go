@@ -66,6 +66,7 @@ func (s *JSONLStore) preparePublicAppend(
 			next.PublicHistoryGeneration = newHistoryID()
 			next.PublicHistoryDigest = emptyHistoryDigest
 			next.PublicHistoryPreparation = state
+			s.queuePublicPreparation(key)
 			return s.replacePublicEntries(key, nil, next)
 		}
 		next.PublicHistoryPreparation = state
@@ -91,6 +92,8 @@ func (s *JSONLStore) preparePublicAppend(
 				Count:          int64(original.Count),
 				Prefix:         original.HistoryPrefix,
 			}
+			// A key the constructor reset had no projector to tell.
+			s.queuePublicPreparation(key)
 			return s.replacePublicEntries(key, nil, next)
 		}
 		return s.replacePublicEntries(key, newEntries, next)

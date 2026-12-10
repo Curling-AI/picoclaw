@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 // fileSnapshot holds a session's meta and files byte for byte.
@@ -109,6 +111,26 @@ func TestReconcilePublicHistoryCanceledLeavesJournal(t *testing.T) {
 	if _, err := os.Stat(s.historyRecoveryPath(k)); err != nil {
 		t.Fatal("canceled sweep recovered the journal", err)
 	}
+}
+
+// A key the constructor reset with no projector to tell is told on its first
+// append, which may come before the sweep reaches it.
+func TestBootResetKeyAppendedBeforeTheSweepIsNoticed(t *testing.T) {
+	k := "sk_v1_boot_append"
+	first, _ := newNotifiedStore(t, k, "one", "two")
+	leavePendingOldJournal(t, first, k)
+	removeFiles(t, first.publicHistoryPath(k))
+	s, err := NewJSONLStore(first.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector := &notifyingProjector{}
+	s.SetPublicHistoryProjector(projector)
+	if err = s.AddFullMessage(t.Context(), k, providers.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	assertNotices(t, projector, k)
+	prepareUntilReady(t, s, k)
 }
 
 func forgeVersion0(t *testing.T, s *JSONLStore, key string) {
