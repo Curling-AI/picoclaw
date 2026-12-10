@@ -34,7 +34,34 @@ func TestMessagesContainCurrentTurnMediaTurn_DocumentsDoNotRoute(t *testing.T) {
 			{Role: "user", Media: []string{"/ws/uploads/nota-de-voz.ogg"}},
 		}, true},
 		{"resolved image path tag in content", []providers.Message{
-			{Role: "user", Content: "veja [image:/ws/uploads/print.png]"},
+			userPromptMessage("veja [image:/ws/uploads/print.png]", nil),
+		}, true},
+		{"image path tag in a message sent mid-turn", []providers.Message{
+			steeringPromptMessage(providers.Message{Role: "user", Content: "e esta [image:/ws/uploads/b.png]"}),
+		}, true},
+		{"image path tag in a subagent result", []providers.Message{
+			subTurnResultPromptMessage("resumo: o script grava [image:/ws/out.png]"),
+		}, false},
+		{"image path tag in an interrupt note", []providers.Message{
+			interruptPromptMessage("pare; o log cita [image:/ws/out.png]"),
+		}, false},
+		{"image path tag in a background note", []providers.Message{
+			{Role: "user", Content: "[System] tarefa concluída: [image:/ws/out.png]"},
+		}, false},
+		{"image path tag in a tool output", []providers.Message{
+			{Role: "user", Content: "atualize o controle"},
+			{Role: "tool", Content: "out = f\"[image:{path}]\" # [image:/ws/print.png]"},
+		}, false},
+		{"image path tag in a reply", []providers.Message{
+			{Role: "assistant", Content: "o anexo vira [image:/ws/uploads/x.png]"},
+		}, false},
+		{"tool image travels in a user message", []providers.Message{
+			{Role: "tool", Content: "Image loaded: print.png\n[image: photo]"},
+			{
+				Role:    "user",
+				Content: "[Loaded image from tool result above]",
+				Media:   []string{"data:image/png;base64,AAAA"},
+			},
 		}, true},
 		{"file path tag only", []providers.Message{
 			{Role: "user", Content: "veja [file:/ws/uploads/doc.docx]"},

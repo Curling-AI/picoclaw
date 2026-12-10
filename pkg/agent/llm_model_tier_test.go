@@ -337,7 +337,7 @@ func TestRouteTurnModel_TierReturnsOnceTheImageIsDescribed(t *testing.T) {
 	// yet and routeMediaTurn swaps the call to the vision model.
 	exec.callMessages = []providers.Message{
 		{Role: "system", Content: "system prompt"},
-		{Role: "user", Content: "what is on [image:/workspace/slide.png]?"},
+		userPromptMessage("what is on [image:/workspace/slide.png]?", nil),
 	}
 
 	if err := p.routeTurnModel(context.Background(), ts, exec); err != nil {
