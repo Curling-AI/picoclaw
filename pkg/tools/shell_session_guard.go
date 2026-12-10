@@ -21,8 +21,8 @@ const sessionFilesBlockedMessage = "Command blocked by safety guard (sessions/ h
 // after them, any of them for what also runs when one failed.
 //
 // shortcut: catches the accident, not a determined agent. A redirection, cp over a file, sed -i, a script,
-// base64, a sub-shell, xargs, a `;`-chained cd, a glob in the directory part and an operand with $VAR or ~
-// still reach sessions/. Upgrade by moving deletes behind the store's API if agents keep reaching sessions/
+// base64, a sub-shell, xargs, a `;`-chained cd, a glob in the directory part, an operand with $VAR or ~, a
+// wrapper outside commandWrappers (nice, timeout, busybox) and a quoted & still reach sessions/. Upgrade by moving deletes behind the store's API if agents keep reaching sessions/
 // (MST-1286).
 func (t *ExecTool) touchesSessionFiles(command, cwd string) bool {
 	if t.workingDir == "" {
@@ -71,9 +71,7 @@ func sessionFileOperands(text string) []string {
 }
 
 func commandOperands(words []string) []string {
-	for len(words) > 0 && (commandWrappers[words[0]] || strings.Contains(words[0], "=")) {
-		words = words[1:]
-	}
+	words = stripCommandWrappers(words)
 	if len(words) == 0 || !sessionFileCommands[filepath.Base(words[0])] {
 		return nil
 	}

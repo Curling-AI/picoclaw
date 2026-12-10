@@ -2343,6 +2343,16 @@ func TestShellTool_SessionFilesBlocked(t *testing.T) {
 		"rm -f sessions/sk_v1_abc.jsonl.pub*",
 		"unlink sessions/sk_v1_abc.jsonl.public",
 		"command rm -f sessions/sk_v1_abc.jsonl.public",
+		// A keyword or a wrapper's options before the program.
+		"for f in a b; do rm sessions/$f.jsonl.public; done",
+		"if true; then rm sessions/sk_v1_abc.jsonl; fi",
+		"if rm sessions/sk_v1_abc.jsonl; then echo ok; fi",
+		"{ rm sessions/sk_v1_abc.jsonl; }",
+		"! rm sessions/sk_v1_abc.jsonl",
+		"sudo -u root rm sessions/sk_v1_abc.jsonl",
+		"env -i rm sessions/sk_v1_abc.jsonl",
+		"env -u HOME rm sessions/sk_v1_abc.jsonl",
+		"command -p rm sessions/sk_v1_abc.jsonl",
 		"sleep 1 & rm sessions/sk_v1_abc.jsonl",
 		// What runs when the cd fails runs where the shell stayed.
 		"cd tmp/proj && ls || rm -f sessions/sk_v1_abc.jsonl",
