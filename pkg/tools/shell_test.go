@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2285,6 +2286,90 @@ func TestShellTool_SessionLocksBlocked(t *testing.T) {
 	for _, cmd := range allowed {
 		if got := tool.guardCommand(cmd, workspace); got != "" {
 			t.Errorf("trabalho normal foi bloqueado: %q\n  got: %s", cmd, got)
+		}
+	}
+}
+
+// TestShellTool_SessionFilesBlocked: sessions/ holds each conversation's files.
+// An exec rm of a .jsonl.public locked a conversation for good (MST-1275), so
+// rm, mv and truncate on the store's files are refused in every configuration;
+// reading them stays free.
+func TestShellTool_SessionFilesBlocked(t *testing.T) {
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]*ExecTool{}
+	for _, restrict := range []bool{true, false} {
+		tool, toolErr := NewExecTool(workspace, restrict)
+		if toolErr != nil {
+			t.Fatal(toolErr)
+		}
+		tools["restrict="+strconv.FormatBool(restrict)] = tool
+	}
+	for _, deny := range []bool{true, false} {
+		cfg := &config.Config{}
+		cfg.Tools.Exec.EnableDenyPatterns = deny
+		tool, toolErr := NewExecToolWithConfig(workspace, false, cfg)
+		if toolErr != nil {
+			t.Fatal(toolErr)
+		}
+		tools["deny="+strconv.FormatBool(deny)] = tool
+	}
+
+	blocked := []string{
+		"rm -f sessions/*.public",
+		"rm -f sessions/*.public.index",
+		"rm -f ./sessions/*.public",
+		"rm -f " + workspace + "/sessions/*.public",
+		"cd sessions && rm -f *.public",
+		"rm -f sessions/*",
+		"rm -f sessions/sk_v1_*",
+		"rm -rf sessions",
+		"rm sessions/sk_v1_abc.jsonl.commit.decision",
+		"rm sessions/sk_v1_abc.jsonl.content-preimage.1",
+		"rm sessions/sk_v1_abc.jsonl.read-recovery",
+		"rm sessions/sk_v1_abc.jsonl.public.index.prepare",
+		"rm sessions/.pc-history-x",
+		"rm sessions/.tmp-x",
+		"mv sessions/sk_v1_abc.meta.json backups/",
+		"mv sessions/sk_v1_abc.jsonl sessions/sk_v1_abc.jsonl.bak",
+		"mv backups/x sessions/sk_v1_abc.jsonl",
+		"truncate -s 0 sessions/sk_v1_abc.jsonl",
+		"truncate -s 0 sessions/sk_v1_abc.jsonl.commit.json",
+		// The bulk-delete rule matches it first; the message still points at sessions/.
+		"rm -rf memory/sessions",
+	}
+	allowed := []string{
+		"ls sessions",
+		"ls -la sessions/*.public*",
+		"cat sessions/sk_v1_abc.meta.json",
+		"grep -r foo sessions",
+		"wc -l sessions/*.jsonl",
+		"head sessions/sk_v1_abc.jsonl",
+		"cp sessions/sk_v1_abc.jsonl backups/x.jsonl",
+		"rm -f notes.txt",
+		"rm -f tmp/*.public",
+		"mv notes.txt memory/notes.txt",
+	}
+	for name, tool := range tools {
+		for _, cmd := range blocked {
+			got := tool.guardCommand(cmd, workspace)
+			if !strings.Contains(got, "sessions/") || !strings.Contains(got, "app") {
+				t.Errorf("%s: %q must be refused with the sessions/ message, got %q", name, cmd, got)
+			}
+		}
+		for _, cmd := range allowed {
+			if got := tool.guardCommand(cmd, workspace); got != "" {
+				t.Errorf("%s: %q must stay allowed, got %q", name, cmd, got)
+			}
+		}
+		const persisted = "Command blocked by safety guard (bulk delete of a persisted " +
+			"workspace directory: sessions/, memory/, artifacts/, loops/, state/, " +
+			"cron/, uploads/ and scripts/ survive restarts and are the user's data. " +
+			"Delete specific files instead, or move them to tmp/.)"
+		if got := tool.guardCommand("rm -rf memory", workspace); got != persisted {
+			t.Errorf("%s: rm -rf memory changed its message: %q", name, got)
 		}
 	}
 }
