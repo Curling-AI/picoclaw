@@ -294,8 +294,42 @@ var interpreters = map[string]bool{
 	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true,
 }
 
-// commandWrappers run the command that follows them.
-var commandWrappers = map[string]bool{"sudo": true, "env": true, "exec": true, "nohup": true, "time": true}
+// commandWrappers run the command that follows them, after their options.
+var commandWrappers = map[string]bool{
+	"sudo": true, "env": true, "exec": true, "nohup": true, "time": true, "command": true,
+}
+
+// wrapperOptionValues are the wrapper options that take the next word
+// (`sudo -u root`, `env -u HOME`).
+var wrapperOptionValues = map[string]bool{"-u": true, "-g": true}
+
+// commandKeywords start a command list whose first command follows them.
+var commandKeywords = map[string]bool{
+	"if": true, "then": true, "elif": true, "else": true,
+	"while": true, "until": true, "do": true, "{": true, "!": true,
+}
+
+// stripCommandWrappers drops what comes before the program a command's words
+// run: keywords, assignments, and wrappers with their options.
+func stripCommandWrappers(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case commandKeywords[words[0]] || strings.Contains(words[0], "="):
+			words = words[1:]
+		case commandWrappers[words[0]]:
+			words = words[1:]
+			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+				if wrapperOptionValues[words[0]] && len(words) > 1 {
+					words = words[1:]
+				}
+				words = words[1:]
+			}
+		default:
+			return words
+		}
+	}
+	return words
+}
 
 // scriptsNamed lists the files a command may run: what it names with a script
 // extension, the file an interpreter is handed, and each stage's own program,
@@ -304,9 +338,7 @@ var commandWrappers = map[string]bool{"sudo": true, "env": true, "exec": true, "
 func scriptsNamed(command string) []string {
 	names := scriptPathPattern.FindAllString(command, maxScannedScripts)
 	for _, words := range pipelineStages(command) {
-		for len(words) > 0 && (commandWrappers[words[0]] || strings.Contains(words[0], "=")) {
-			words = words[1:]
-		}
+		words = stripCommandWrappers(words)
 		if len(words) == 0 {
 			continue
 		}

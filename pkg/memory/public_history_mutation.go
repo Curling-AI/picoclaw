@@ -42,6 +42,10 @@ func (s *JSONLStore) preparePublicAppend(
 	}
 	if original.PublicHistoryPreparation != nil || original.PublicHistoryVersion < 0 ||
 		next.PublicHistoryVersion < 0 {
+		if original.PublicHistoryPreparation != nil && original.PublicHistoryVersion >= 0 {
+			// Tell again: the notice may have been lost, as when the boot sweep found the lock taken.
+			s.queuePublicPreparation(key)
+		}
 		return publicHistoryChange{}, nil
 	}
 	if projectionUnavailable {
@@ -66,6 +70,7 @@ func (s *JSONLStore) preparePublicAppend(
 			next.PublicHistoryGeneration = newHistoryID()
 			next.PublicHistoryDigest = emptyHistoryDigest
 			next.PublicHistoryPreparation = state
+			s.queuePublicPreparation(key)
 			return s.replacePublicEntries(key, nil, next)
 		}
 		next.PublicHistoryPreparation = state
@@ -91,6 +96,8 @@ func (s *JSONLStore) preparePublicAppend(
 				Count:          int64(original.Count),
 				Prefix:         original.HistoryPrefix,
 			}
+			// A key the constructor reset had no projector to tell.
+			s.queuePublicPreparation(key)
 			return s.replacePublicEntries(key, nil, next)
 		}
 		return s.replacePublicEntries(key, newEntries, next)
@@ -318,10 +325,20 @@ func (s *JSONLStore) restorePublicHistory(key string, recovery *publicHistoryRec
 	if err := s.requireSessionLock(key); err != nil {
 		return err
 	}
-	if err := s.restorePublicIndex(key, recovery.Index); err != nil {
-		return err
-	}
 	path := s.publicHistoryPath(key)
+	// An appended source removed behind the store cannot be rolled back: the
+	// caller resets the view instead, which also drops the index.
+	if recovery.Offset != nil {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return errPublicHistorySourceMissing
+		} else if err != nil {
+			return err
+		}
+	}
+	indexErr := s.restorePublicIndex(key, recovery.Index)
+	if indexErr != nil && !errors.Is(indexErr, errPublicIndexMissing) {
+		return indexErr
+	}
 	if recovery.Offset != nil {
 		file, fileErr5 := os.OpenFile(filepath.Clean(path), os.O_WRONLY, 0o600)
 		if fileErr5 != nil {
@@ -339,7 +356,7 @@ func (s *JSONLStore) restorePublicHistory(key string, recovery *publicHistoryRec
 		if operationErr7 := file.Sync(); operationErr7 != nil {
 			return operationErr7
 		}
-		return nil
+		return indexErr
 	}
 	if !recovery.Existed {
 		operationErr8 := os.Remove(path)

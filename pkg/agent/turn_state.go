@@ -406,6 +406,7 @@ type turnState struct {
 	concurrencySem       chan struct{}          // Semaphore for limiting concurrent SubTurns
 	isFinished           atomic.Bool            // Whether this turn has finished
 	session              session.SessionStore   // Session store reference
+	sessionRefreshErr    error                  // set by newTurnState; runTurn ends the turn on it before SetupTurn
 	initialHistoryLength int                    // Snapshot of history length at turn start
 
 	// Additional SubTurn fields
@@ -468,9 +469,12 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 	// The turn starts here: its first read of the session is the one below.
 	if agent != nil && agent.Sessions != nil {
 		ts.session = agent.Sessions
-		refreshTurnSession(agent.Sessions, ts.sessionKey)
-		ts.refreshRestorePointFromSession(agent)
-		ts.initialHistoryLength = len(ts.restorePointHistory)
+		ts.sessionRefreshErr = refreshTurnSession(agent.Sessions, ts.sessionKey)
+		// Without a reread there is no restore point: abortTurn must not write a stale cache over the disk.
+		if ts.sessionRefreshErr == nil {
+			ts.refreshRestorePointFromSession(agent)
+			ts.initialHistoryLength = len(ts.restorePointHistory)
+		}
 	}
 
 	return ts

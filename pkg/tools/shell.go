@@ -1567,9 +1567,15 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 			"of the task, tell the person what this step would send and where, and do not send it another way."
 	}
 
+	// Before the bulk-delete rule, so `rm -rf sessions` gets this message: no
+	// file in sessions/ is the agent's to delete. (seucaranguejo fork — MST-1275)
+	if t.touchesSessionFiles(cmd, cwd) {
+		return sessionFilesBlockedMessage
+	}
+
 	// Destruição em massa do que sobrevive ao pod. Mensagem própria: "dangerous
 	// pattern" não diz ao agente o que fazer, e aqui existe alternativa boa
-	// (apagar arquivo a arquivo, ou mover para tmp/). (seucaranguejo fork)
+	// (apagar arquivo a arquivo, ou mover para tmp/) — menos em sessions/. (seucaranguejo fork)
 	for _, pattern := range persistedDirDenyPatterns {
 		if pattern.MatchString(denyScan) {
 			return "Command blocked by safety guard (bulk delete of a persisted " +

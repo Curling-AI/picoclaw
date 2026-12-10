@@ -53,11 +53,22 @@ func TestOptionalPublicVerificationRetainsSourceWithoutFailingCommittedSave(t *t
 			if err != nil || string(before) != string(after) {
 				t.Fatal("unproven GC retired source", err)
 			}
+			// A removed source is not an unavailable proof (publicProofUnavailable keeps
+			// refusing *os.PathError): the store resets the view to Version 0 instead,
+			// and the save keeps every transcript row.
 			if operationErr := os.Remove(store.publicHistoryPath(key)); operationErr != nil {
 				t.Fatal(operationErr)
 			}
-			if operationErr := store.CompactForSessionSave(t.Context(), key); operationErr == nil {
-				t.Fatal("physical public source error was hidden as optional verification")
+			if operationErr := store.CompactForSessionSave(t.Context(), key); operationErr != nil {
+				t.Fatal("removed public source failed a committed save", operationErr)
+			}
+			meta, err := store.readRecoveryMeta(key)
+			if err != nil || meta.PublicHistoryVersion != 0 {
+				t.Fatalf("removed public source: version %d, err %v; want reset to 0", meta.PublicHistoryVersion, err)
+			}
+			after, err = os.ReadFile(store.jsonlPath(key))
+			if err != nil || string(before) != string(after) {
+				t.Fatal("reset retired source rows", err)
 			}
 		})
 	}

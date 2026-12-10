@@ -55,6 +55,17 @@ func (b *JSONLBackend) PreparePublicHistory(
 	return store.PreparePublicHistory(ctx, b.resolveSessionKey(key), cursor)
 }
 
+// ReconcilePublicHistory is the store's boot sweep of public views that lost their files.
+func (b *JSONLBackend) ReconcilePublicHistory(ctx context.Context) ([]string, error) {
+	store, ok := b.store.(interface {
+		ReconcilePublicHistory(ctx context.Context) ([]string, error)
+	})
+	if !ok {
+		return nil, memory.ErrHistoryUnsupported
+	}
+	return store.ReconcilePublicHistory(ctx)
+}
+
 func (b *JSONLBackend) SetPublicHistoryProjector(projector memory.PublicHistoryProjector) {
 	if store, ok := b.store.(interface {
 		SetPublicHistoryProjector(projector memory.PublicHistoryProjector)

@@ -70,6 +70,7 @@ func (s *JSONLStore) preparePublicIndexAppend(
 	if errors.Is(operationErr1, os.ErrNotExist) || errors.Is(operationErr1, ErrPublicHistoryCoverage) {
 		// A source installed before the index remains writable. Its explicit,
 		// bounded preparation owns index creation; a read never scans it whole.
+		s.queuePublicPreparation(key)
 		return change, nil
 	}
 	if operationErr1 != nil {
@@ -141,6 +142,12 @@ func (s *JSONLStore) restorePublicIndex(key string, recovery *publicIndexRecover
 			return nil
 		}
 		return operationErr4
+	}
+	// An index removed behind the store is rebuilt by preparation, not restored here.
+	if _, err := os.Stat(s.publicIndexPath(key)); errors.Is(err, os.ErrNotExist) {
+		return errPublicIndexMissing
+	} else if err != nil {
+		return err
 	}
 	return s.writePublicIndex(
 		key,
