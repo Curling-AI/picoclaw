@@ -8,6 +8,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/sipeed/picoclaw/pkg/memory/sessionlock"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -130,11 +132,26 @@ func assertRebuiltFromVersion0(t *testing.T, s *JSONLStore, key string, before S
 	}
 }
 
+// publicViewContents prepares key's view and reads its messages in order.
+func publicViewContents(t *testing.T, s *JSONLStore, key string) []string {
+	t.Helper()
+	prepareUntilReady(t, s, key)
+	view, err := s.ReadPublicHistory(t.Context(), key)
+	if err != nil {
+		t.Fatal("read the view:", err)
+	}
+	contents := make([]string, 0, len(view.Entries))
+	for _, entry := range view.Entries {
+		contents = append(contents, entry.Message.Content)
+	}
+	return contents
+}
+
 // assertPublicContents prepares key's view and reads it: one entry per visible
 // message the .jsonl still holds, in order.
 func assertPublicContents(t *testing.T, s *JSONLStore, key string) {
 	t.Helper()
-	prepareUntilReady(t, s, key)
+	got := publicViewContents(t, s, key)
 	history, err := s.GetHistory(t.Context(), key)
 	if err != nil {
 		t.Fatal(err)
@@ -144,14 +161,6 @@ func assertPublicContents(t *testing.T, s *JSONLStore, key string) {
 		if public, ok := publicHistoryMessage(message); ok {
 			want = append(want, public.Content)
 		}
-	}
-	view, err := s.ReadPublicHistory(t.Context(), key)
-	if err != nil {
-		t.Fatal("read rebuilt view:", err)
-	}
-	got := make([]string, 0, len(view.Entries))
-	for _, entry := range view.Entries {
-		got = append(got, entry.Message.Content)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rebuilt view = %q; want %q", got, want)
@@ -223,8 +232,33 @@ func TestPreparationNoticeArrivesAfterTheLock(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a synchronous owner deadlocked the writer")
 	}
-	if err := <-results; err != nil {
-		t.Fatal("prepare from the notice:", err)
+	select {
+	case err := <-results:
+		if err != nil {
+			t.Fatal("prepare from the notice:", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the notice never reached the owner")
+	}
+}
+
+// A holder whose lease lapsed leaves the index alone: another pod may have
+// rebuilt it meanwhile.
+func TestResetWithoutTheLeaseKeepsTheIndex(t *testing.T) {
+	k := "sk_v1_reset_lease"
+	s, _ := newNotifiedStore(t, k, "one", "two")
+	before := fileSnapshot(t, s, k)
+	meta := diskMeta(t, s, k)
+	unlock := forgeUnderSessionLock(t, s, k)
+	s.checkLockForTest = func(*sessionlock.Lock) error { return sessionlock.ErrLost }
+	err := s.resetPublicHistoryView(k, &meta)
+	s.checkLockForTest = nil
+	unlock()
+	if !errors.Is(err, sessionlock.ErrLost) {
+		t.Fatal("reset without the lease:", err)
+	}
+	if after := fileSnapshot(t, s, k); !maps.Equal(after, before) {
+		t.Fatal("the reset removed files without the lease")
 	}
 }
 
@@ -267,21 +301,30 @@ func TestRewriteAfterMissingPublicSource(t *testing.T) {
 	for name, rewrite := range rewrites {
 		t.Run(name, func(t *testing.T) {
 			k := "sk_v1_reset_rewrite_" + name
+			// The view keeps what the truncation left out of the window: a store
+			// that lost nothing gives the view to expect.
+			control, _ := newNotifiedStore(t, k, "one", "two")
 			s, projector := newNotifiedStore(t, k, "one", "two")
-			if err := s.TruncateHistory(t.Context(), k, 1); err != nil {
-				t.Fatal(err)
+			for _, store := range []*JSONLStore{control, s} {
+				if err := store.TruncateHistory(t.Context(), k, 1); err != nil {
+					t.Fatal(err)
+				}
 			}
 			removeFiles(t, s.publicHistoryPath(k))
-			if err := rewrite(s, k); err != nil {
-				t.Fatal("rewrite after removal:", err)
+			for _, store := range []*JSONLStore{control, s} {
+				if err := rewrite(store, k); err != nil {
+					t.Fatal("rewrite:", err)
+				}
 			}
+			// The rewrite resets the view and writes it whole again.
 			meta := diskMeta(t, s, k)
-			if meta.PublicHistoryVersion < 0 {
-				t.Fatal("missing source disabled the view")
+			if meta.PublicHistoryVersion != PublicHistoryVersion || meta.PublicHistoryPreparation != nil {
+				t.Fatalf("view after the rewrite: version=%d preparation=%v",
+					meta.PublicHistoryVersion, meta.PublicHistoryPreparation != nil)
 			}
 			assertNotices(t, projector, k)
-			if meta.PublicHistoryVersion == 0 || meta.PublicHistoryPreparation != nil {
-				assertPublicContents(t, s, k)
+			if got, want := publicViewContents(t, s, k), publicViewContents(t, control, k); !slices.Equal(got, want) {
+				t.Fatalf("rebuilt view = %q; want %q", got, want)
 			}
 		})
 	}

@@ -43,7 +43,8 @@ func clearPublicHistoryView(meta *SessionMeta) {
 // meta's view. It neither writes the meta nor notifies: the caller does both
 // once the meta is durable.
 func (s *JSONLStore) resetPublicHistoryView(key string, meta *SessionMeta) error {
-	if err := s.requireSessionLock(key); err != nil {
+	// The lease, not only the hold: a stalled holder must not remove the index another pod rebuilt.
+	if err := s.checkSessionLock(key); err != nil {
 		return err
 	}
 	for _, path := range s.publicIndexFiles(key) {
@@ -177,6 +178,10 @@ func (s *JSONLStore) reconcileListedPublicHistory(key string) (bool, error) {
 	}
 	if _, reset, resetErr := s.reconcileMissingPublicHistory(key, meta); resetErr != nil || reset {
 		return reset, resetErr
+	}
+	// A preparation a restart cut short resumes here: appends skip the view while it exists.
+	if meta.PublicHistoryPreparation != nil {
+		return true, nil
 	}
 	// Version 0 is rebuilt from a missing .public; Version 1 only lacks its index.
 	path := s.publicHistoryPath(key)

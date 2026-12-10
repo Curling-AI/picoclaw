@@ -133,6 +133,35 @@ func TestBootResetKeyAppendedBeforeTheSweepIsNoticed(t *testing.T) {
 	prepareUntilReady(t, s, k)
 }
 
+// A restart before the preparation ends leaves the view's files in place and
+// its preparation in the meta; appends skip the view while it exists, so the
+// sweep resumes it.
+func TestReconcilePublicHistoryResumesAPreparation(t *testing.T) {
+	k := "sk_v1_boot_resume"
+	first, _ := newNotifiedStore(t, k, "one", "two")
+	removeFiles(t, first.publicHistoryPath(k))
+	if err := first.AddFullMessage(t.Context(), k, providers.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if diskMeta(t, first, k).PublicHistoryPreparation == nil {
+		t.Fatal("fixture left no preparation")
+	}
+	for _, path := range []string{first.publicHistoryPath(k), first.publicIndexPath(k)} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal("fixture lacks", path, err)
+		}
+	}
+	s, err := NewJSONLStore(first.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := s.ReconcilePublicHistory(t.Context())
+	if err != nil || !slices.Equal(due, []string{k}) {
+		t.Fatalf("sessions to prepare = %q, %v; want %q", due, err, k)
+	}
+	assertPublicContents(t, s, k)
+}
+
 func forgeVersion0(t *testing.T, s *JSONLStore, key string) {
 	t.Helper()
 	meta := diskMeta(t, s, key)
