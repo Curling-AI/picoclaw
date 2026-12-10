@@ -88,6 +88,85 @@ func (m *Manager) holdRelease(name string, now time.Time) (time.Time, bool) {
 	return m.listReleaseAt, true
 }
 
+// HoldTurnedAway draws now the hold of each named server whose tools/list was
+// turned away. The retry loop runs in its own goroutine and would draw it
+// later; drawn before the manager is published, ToolsListRetryAt answers with
+// the hold from the start (MST-683). Servers that failed any other way are
+// left alone.
+func (m *Manager) HoldTurnedAway(names []string, now time.Time) {
+	for _, name := range names {
+		m.holdRelease(name, now)
+	}
+}
+
+// listRetryRound is where a turned-away server stands in the retry loop: when
+// it is tried next, and how many rounds in a row the transport turned its
+// tools/list away.
+type listRetryRound struct {
+	next   time.Time
+	rounds int
+}
+
+// ToolsListRetryAt reports whether name's tools/list was turned away by the
+// transport and is waiting to be retried, and when the next try is expected:
+// the end of its hold or the retry loop's next round, and never sooner than
+// half the transient interval from now, the shortest gap between two rounds
+// (a running round or a loop busy with another track has no time ahead of
+// its own). It only reads, so it never draws a hold. False means there is no
+// quota to wait out: the server connected, failed any other way, or was
+// turned away for transientRetryMax rounds of its own, which a saturated quota
+// does not explain (MST-683).
+func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.listTurnedAway[name] {
+		return time.Time{}, false
+	}
+	retry := m.listRetry[name]
+	if retry.rounds >= transientRetryMax {
+		return time.Time{}, false
+	}
+	at := now.Add(transientRetryInterval / 2)
+	if until, ok := m.listHeldUntil[name]; ok && until.After(at) {
+		at = until
+	}
+	if retry.next.After(at) {
+		at = retry.next
+	}
+	return at, true
+}
+
+// scheduleRetry records when the turned-away servers among names are tried next.
+func (m *Manager) scheduleRetry(names []string, next time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, name := range names {
+		if m.listTurnedAway[name] {
+			retry := m.listRetry[name]
+			retry.next = next
+			m.listRetry[name] = retry
+		}
+	}
+}
+
+// countTurnedAwayRound adds a round to each server among names whose
+// tools/list the transport turned away in it, and reports whether any of them
+// still has fast rounds left.
+func (m *Manager) countTurnedAwayRound(names []string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fast := false
+	for _, name := range names {
+		if m.listTurnedAway[name] {
+			retry := m.listRetry[name]
+			retry.rounds++
+			m.listRetry[name] = retry
+			fast = fast || retry.rounds < transientRetryMax
+		}
+	}
+	return fast
+}
+
 // codeRejectedByTransport is the JSON-RPC code the SDK puts on a request its
 // HTTP transport could not get answered: an HTTP 429/5xx, or no response.
 const codeRejectedByTransport = -32005
@@ -122,6 +201,10 @@ func (m *Manager) RetryPendingServers(
 		}
 	}
 	ordinary.next = now.Add(retryDelay(1, false))
+	// A loop that replaces another (a config reload) answers with its own
+	// schedule from the start; the rounds a server was turned away carry on.
+	// Held servers answer with their hold.
+	m.scheduleRetry(ordinary.names, ordinary.next)
 	if len(held.names) > 0 {
 		logger.InfoCF("mcp", "Holding MCP servers whose tools/list was turned away before retrying",
 			map[string]any{
@@ -176,7 +259,9 @@ func (m *Manager) retryRound(
 ) bool {
 	track.attempt++
 	attempt := track.attempt
-	transient := false
+	// Transient failures of servers the quota did not turn away pace the track
+	// as before; the turned-away ones are paced by their own rounds.
+	otherTransient := false
 	still := track.names[:0]
 	for _, name := range track.names {
 		serverCfg, ok := mcpCfg.Servers[name]
@@ -192,7 +277,7 @@ func (m *Manager) retryRound(
 			if ctx.Err() != nil || m.closed.Load() {
 				return false
 			}
-			transient = transient || rejectedByTransport(err)
+			otherTransient = otherTransient || (rejectedByTransport(err) && !m.toolsListTurnedAway(name))
 			// WARN sparingly: at the backoff cap this loop runs for as long
 			// as a credential stays broken, and one line per attempt would
 			// flood the pod logs.
@@ -218,8 +303,19 @@ func (m *Manager) retryRound(
 			onConnected(name, conn)
 		}
 	}
+	// A canceled loop leaves the schedule to the one that replaced it.
+	if ctx.Err() != nil {
+		return false
+	}
 	track.names = still
-	track.next = time.Now().Add(retryDelay(attempt+1, transient))
+	delay := retryDelay(attempt+1, otherTransient)
+	// A server the quota turned away gets its own fast rounds, even on a track
+	// whose rounds went to failures of another kind.
+	if m.countTurnedAwayRound(still) {
+		delay = retryDelay(1, true)
+	}
+	track.next = time.Now().Add(delay)
+	m.scheduleRetry(still, track.next)
 	return true
 }
 
