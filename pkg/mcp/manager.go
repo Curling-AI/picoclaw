@@ -143,6 +143,10 @@ type Manager struct {
 	// listHeldUntil is when each held server's hold ends; it stays until the
 	// server connects, so a server is held once per outage.
 	listHeldUntil map[string]time.Time
+	// listRetry is where each turned-away server stands in the retry loop:
+	// its next round and how many rounds in a row it was turned away. Cleared
+	// with listTurnedAway.
+	listRetry map[string]listRetryRound
 }
 
 var connectServerFunc = connectServer
@@ -174,6 +178,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 		servers:        make(map[string]*ServerConnection),
 		listTurnedAway: make(map[string]bool),
 		listHeldUntil:  make(map[string]time.Time),
+		listRetry:      make(map[string]listRetryRound),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -307,7 +312,11 @@ func (m *Manager) ConnectServer(
 ) error {
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, name, cfg, 0, nil)
 	conn, err := connectServerFunc(ctx, name, cfg)
-	m.recordListTurnedAway(name, err)
+	// A handshake cut by its own cancel (a reload replacing the retry loop)
+	// says nothing about the server, so it keeps what it was.
+	if err == nil || ctx.Err() == nil {
+		m.recordListTurnedAway(name, err)
+	}
 	if err != nil {
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, cfg, 0, err)
 		return err
@@ -335,20 +344,24 @@ func (m *Manager) ConnectServer(
 }
 
 // recordListTurnedAway remembers whether name's last connection attempt failed
-// on a tools/list the transport turned away (429/5xx); any other outcome,
-// success included, clears it. Connecting also ends the server's hold.
+// on a tools/list the transport turned away (429/5xx). An initialize the
+// transport turned away leaves that as it was: under a saturated quota the
+// handshake is refused at either step, and the streak goes on. Any other
+// outcome, success included, clears it. Connecting also ends the server's hold.
 func (m *Manager) recordListTurnedAway(name string, err error) {
-	turnedAway := errors.Is(err, errListingTools) && rejectedByTransport(err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err == nil {
+	switch {
+	case err == nil:
 		delete(m.listHeldUntil, name)
-	}
-	if !turnedAway {
-		delete(m.listTurnedAway, name)
+	case errors.Is(err, errListingTools) && rejectedByTransport(err):
+		m.listTurnedAway[name] = true
+		return
+	case rejectedByTransport(err):
 		return
 	}
-	m.listTurnedAway[name] = true
+	delete(m.listTurnedAway, name)
+	delete(m.listRetry, name)
 }
 
 func (m *Manager) toolsListTurnedAway(name string) bool {

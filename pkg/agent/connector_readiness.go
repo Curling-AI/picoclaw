@@ -2,9 +2,23 @@ package agent
 
 import (
 	"slices"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
+
+// ConnectorRetryAt reports whether the connector's tools/list was turned away
+// by the transport (the upstream quota) and when it is tried next: the end of
+// its hold or the retry loop's next round. False means there is no quota to
+// wait out: connected, never tried, failing some other way, or turned away for
+// 20 fast rounds of its own (about ten minutes) (MST-683).
+func (al *AgentLoop) ConnectorRetryAt(name string) (time.Time, bool) {
+	manager := al.mcp.getManager()
+	if manager == nil {
+		return time.Time{}, false
+	}
+	return manager.ToolsListRetryAt(name, time.Now())
+}
 
 // ConnectorReady reports a completed MCP handshake with tools registered in
 // the current default agent. Callers serialize this check with config reloads.
