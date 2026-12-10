@@ -115,8 +115,10 @@ func (s *JSONLStore) acquireSessionLocks(wait time.Duration, keys ...string) (fu
 	if unlockShards == nil {
 		return nil, fmt.Errorf("%w: %s", ErrSessionBusy, sessionLockName(keys[0]))
 	}
+	// Public preparation notices leave after the locks: the shard mutex is not
+	// reentrant, and the projector's owner prepares through the store.
 	if s.skipFileLockForTest {
-		return unlockShards, nil
+		return func() { unlockShards(); s.deliverPublicPreparations(keys) }, nil
 	}
 	held, err := s.flockSessions(wait, keys)
 	if err != nil {
@@ -126,6 +128,7 @@ func (s *JSONLStore) acquireSessionLocks(wait time.Duration, keys ...string) (fu
 	release := func() {
 		s.releaseSessionFlocks(held)
 		unlockShards()
+		s.deliverPublicPreparations(keys)
 	}
 	for _, session := range held {
 		if err := s.adoptSessionLock(session.key); err != nil {

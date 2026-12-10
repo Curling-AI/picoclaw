@@ -478,11 +478,27 @@ func (s *JSONLStore) recoverHistoryWriteFor(
 		if err != nil {
 			return decision, err
 		}
-		if operationErr := s.restorePublicHistory(key, recovery.Public); operationErr != nil {
+		// A public file removed behind the store must not fail every later lock:
+		// a missing source resets OLD's view to Version 0, a missing index is prepared again.
+		// recovery.Meta.Key, not key: the boot sweep recovers by file name.
+		oldMeta := recovery.Meta
+		reset := false
+		switch publicErr := s.restorePublicHistory(key, recovery.Public); {
+		case errors.Is(publicErr, errPublicHistorySourceMissing) && oldMeta.PublicHistoryVersion == PublicHistoryVersion:
+			if operationErr := s.resetPublicHistoryView(key, &oldMeta); operationErr != nil {
+				return decision, operationErr
+			}
+			reset = true
+		case errors.Is(publicErr, errPublicIndexMissing):
+			s.queuePublicPreparation(oldMeta.Key)
+		case publicErr != nil:
+			return decision, publicErr
+		}
+		if operationErr := s.writeMeta(key, oldMeta); operationErr != nil {
 			return decision, operationErr
 		}
-		if operationErr := s.writeMeta(key, recovery.Meta); operationErr != nil {
-			return decision, operationErr
+		if reset {
+			s.queuePublicPreparation(oldMeta.Key)
 		}
 		if operationErr := s.restoreContentCheckpoint(key, recovery.Meta, recovery.Next); operationErr != nil {
 			return decision, operationErr

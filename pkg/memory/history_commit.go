@@ -54,6 +54,14 @@ func (s *JSONLStore) appendHistoryMessagesOutcome(
 	if err != nil {
 		return nil, err
 	}
+	var reset bool
+	if original, reset, err = s.reconcileMissingPublicHistory(key, original); err != nil {
+		return nil, err
+	}
+	if reset {
+		// The caller read meta before the reset: from here the Version 0 append rebuilds the view.
+		clearPublicHistoryView(&meta)
+	}
 	original, meta, err = s.contentAppendMetadata(key, original, meta)
 	if err != nil {
 		return nil, err

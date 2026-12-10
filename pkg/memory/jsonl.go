@@ -136,6 +136,10 @@ type JSONLStore struct {
 	// A failed rollback can outlive cache eviction. Fence every cache read
 	// until the pending journal has published either the OLD or NEW state.
 	historyPending map[string]bool
+	// publicPreparationDue holds, by sanitized name, the keys whose public view
+	// lost its files under a lock still held (public_history_reset.go).
+	publicPreparationMu  sync.Mutex
+	publicPreparationDue map[string]string
 
 	// fileLocks are the session file locks this process holds, by session file
 	// name (session_lock.go); busyUntil is each session's backoff after a wait
@@ -1027,6 +1031,9 @@ func (s *JSONLStore) truncateHistoryLocked(ctx context.Context, sessionKey strin
 	if err != nil {
 		return err
 	}
+	if meta, _, err = s.reconcileMissingPublicHistory(sessionKey, meta); err != nil {
+		return err
+	}
 	if meta, err = s.metaAfterOverdueCompaction(ctx, sessionKey, meta, s.readMeta); err != nil {
 		return err
 	}
@@ -1114,6 +1121,9 @@ func (s *JSONLStore) setHistoryLocked(ctx context.Context, sessionKey string, fi
 	if err != nil {
 		return err
 	}
+	if meta, _, err = s.reconcileMissingPublicHistory(sessionKey, meta); err != nil {
+		return err
+	}
 	if meta, err = s.metaAfterOverdueCompaction(ctx, sessionKey, meta, s.readMeta); err != nil {
 		return err
 	}
@@ -1182,6 +1192,14 @@ func (s *JSONLStore) compactLocked(ctx context.Context, sessionKey string, proof
 	meta, err := s.readMeta(sessionKey)
 	if err != nil {
 		return err
+	}
+	// Reset from the meta as read: prepareHistoryMutation adjusts Count, Skip and
+	// the digest in memory, and the reset is written outside a journal. Skip > 0
+	// spares the stat to the Save that has nothing to compact.
+	if meta.Skip > 0 {
+		if meta, _, err = s.reconcileMissingPublicHistory(sessionKey, meta); err != nil {
+			return err
+		}
 	}
 	if operationErr := s.prepareHistoryMutation(sessionKey, &meta); operationErr != nil {
 		return operationErr

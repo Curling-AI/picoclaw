@@ -318,10 +318,20 @@ func (s *JSONLStore) restorePublicHistory(key string, recovery *publicHistoryRec
 	if err := s.requireSessionLock(key); err != nil {
 		return err
 	}
-	if err := s.restorePublicIndex(key, recovery.Index); err != nil {
-		return err
-	}
 	path := s.publicHistoryPath(key)
+	// An appended source removed behind the store cannot be rolled back: the
+	// caller resets the view instead, which also drops the index.
+	if recovery.Offset != nil {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return errPublicHistorySourceMissing
+		} else if err != nil {
+			return err
+		}
+	}
+	indexErr := s.restorePublicIndex(key, recovery.Index)
+	if indexErr != nil && !errors.Is(indexErr, errPublicIndexMissing) {
+		return indexErr
+	}
 	if recovery.Offset != nil {
 		file, fileErr5 := os.OpenFile(filepath.Clean(path), os.O_WRONLY, 0o600)
 		if fileErr5 != nil {
@@ -339,7 +349,7 @@ func (s *JSONLStore) restorePublicHistory(key string, recovery *publicHistoryRec
 		if operationErr7 := file.Sync(); operationErr7 != nil {
 			return operationErr7
 		}
-		return nil
+		return indexErr
 	}
 	if !recovery.Existed {
 		operationErr8 := os.Remove(path)
