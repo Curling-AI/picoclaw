@@ -1573,10 +1573,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	// pattern" não diz ao agente o que fazer, e aqui existe alternativa boa
 	// (apagar arquivo a arquivo, ou mover para tmp/) — menos em sessions/. (seucaranguejo fork)
 	for _, pattern := range persistedDirDenyPatterns {
-		if match := pattern.FindString(denyScan); match != "" {
-			if strings.Contains(match, "sessions") {
-				return sessionFilesBlockedMessage
-			}
+		if pattern.MatchString(denyScan) {
 			return "Command blocked by safety guard (bulk delete of a persisted " +
 				"workspace directory: sessions/, memory/, artifacts/, loops/, state/, " +
 				"cron/, uploads/ and scripts/ survive restarts and are the user's data. " +

@@ -2337,8 +2337,23 @@ func TestShellTool_SessionFilesBlocked(t *testing.T) {
 		"mv backups/x sessions/sk_v1_abc.jsonl",
 		"truncate -s 0 sessions/sk_v1_abc.jsonl",
 		"truncate -s 0 sessions/sk_v1_abc.jsonl.commit.json",
-		// The bulk-delete rule matches it first; the message still points at sessions/.
+		// Any name directly in sessions/ is the runtime's, so a glob needs no probing.
+		"rm sessions/notes.txt",
+		"rm sessions/[s]*",
+		"rm -f sessions/sk_v1_abc.jsonl.pub*",
+		"unlink sessions/sk_v1_abc.jsonl.public",
+		"sleep 1 & rm sessions/sk_v1_abc.jsonl",
+		// What runs when the cd fails runs where the shell stayed.
+		"cd tmp/proj && ls || rm -f sessions/sk_v1_abc.jsonl",
+		"cd tmp/proj; rm -f sessions/sk_v1_abc.jsonl",
+		// A later cd is not followed.
+		"cd tmp/proj && ls && cd ../.. && rm -f sessions/sk_v1_abc.jsonl",
+	}
+	// Bulk deletes of other directories keep the persisted-directory message.
+	elsewhere := []string{
 		"rm -rf memory/sessions",
+		"rm -rf sessions_old/memory",
+		"rm -rf tmp/sessions",
 	}
 	allowed := []string{
 		"ls sessions",
@@ -2351,6 +2366,8 @@ func TestShellTool_SessionFilesBlocked(t *testing.T) {
 		"rm -f notes.txt",
 		"rm -f tmp/*.public",
 		"mv notes.txt memory/notes.txt",
+		// sessions/ under tmp/proj is not the workspace's.
+		"cd tmp/proj && rm -f sessions/out.jsonl",
 	}
 	for name, tool := range tools {
 		for _, cmd := range blocked {
@@ -2362,6 +2379,11 @@ func TestShellTool_SessionFilesBlocked(t *testing.T) {
 		for _, cmd := range allowed {
 			if got := tool.guardCommand(cmd, workspace); got != "" {
 				t.Errorf("%s: %q must stay allowed, got %q", name, cmd, got)
+			}
+		}
+		for _, cmd := range elsewhere {
+			if got := tool.guardCommand(cmd, workspace); got == "" || strings.Contains(got, "app") {
+				t.Errorf("%s: %q must be refused with the persisted-directory message, got %q", name, cmd, got)
 			}
 		}
 		const persisted = "Command blocked by safety guard (bulk delete of a persisted " +
