@@ -136,12 +136,6 @@ func (m *Manager) ToolsListRetryAt(name string, now time.Time) (time.Time, bool)
 	return at, true
 }
 
-func (m *Manager) isTurnedAway(name string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.listTurnedAway[name]
-}
-
 // scheduleRetry records when the turned-away servers among names are tried next.
 func (m *Manager) scheduleRetry(names []string, next time.Time) {
 	m.mu.Lock()
@@ -283,7 +277,7 @@ func (m *Manager) retryRound(
 			if ctx.Err() != nil || m.closed.Load() {
 				return false
 			}
-			otherTransient = otherTransient || (rejectedByTransport(err) && !m.isTurnedAway(name))
+			otherTransient = otherTransient || (rejectedByTransport(err) && !m.toolsListTurnedAway(name))
 			// WARN sparingly: at the backoff cap this loop runs for as long
 			// as a credential stays broken, and one line per attempt would
 			// flood the pod logs.
