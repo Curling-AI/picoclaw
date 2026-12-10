@@ -169,7 +169,9 @@ func messagesContainCurrentTurnMediaTurn(messages []providers.Message) bool {
 				return true
 			}
 		}
-		if resolvedImagePathTagRegex.MatchString(msg.Content) {
+		// Only an inbound message gets a path tag; the same text in a tool
+		// output or a reply swapped the whole turn to the vision model.
+		if msg.Role == "user" && resolvedImagePathTagRegex.MatchString(msg.Content) {
 			return true
 		}
 	}

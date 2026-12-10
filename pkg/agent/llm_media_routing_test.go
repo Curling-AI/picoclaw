@@ -36,6 +36,17 @@ func TestMessagesContainCurrentTurnMediaTurn_DocumentsDoNotRoute(t *testing.T) {
 		{"resolved image path tag in content", []providers.Message{
 			{Role: "user", Content: "veja [image:/ws/uploads/print.png]"},
 		}, true},
+		{"image path tag in a tool output", []providers.Message{
+			{Role: "user", Content: "atualize o controle"},
+			{Role: "tool", Content: "out = f\"[image:{path}]\" # [image:/ws/print.png]"},
+		}, false},
+		{"image path tag in a reply", []providers.Message{
+			{Role: "assistant", Content: "o anexo vira [image:/ws/uploads/x.png]"},
+		}, false},
+		{"tool image travels in a user message", []providers.Message{
+			{Role: "tool", Content: "Image loaded: print.png\n[image: photo]"},
+			{Role: "user", Content: "[Loaded image from tool result above]", Media: []string{"data:image/png;base64,AAAA"}},
+		}, true},
 		{"file path tag only", []providers.Message{
 			{Role: "user", Content: "veja [file:/ws/uploads/doc.docx]"},
 		}, false},
