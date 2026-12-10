@@ -96,6 +96,15 @@ func (s *JSONLStore) PreparePublicHistory(
 	if operationErr2 := validateCanonicalHistoryKey(key, canonical, meta); operationErr2 != nil {
 		return PublicHistoryPreparationResult{}, operationErr2
 	}
+	// Before the fence adjusts meta in memory: the reset writes the meta as read.
+	meta, reset, resetErr := s.reconcileMissingPublicHistory(canonical, meta)
+	if resetErr != nil {
+		return PublicHistoryPreparationResult{}, resetErr
+	}
+	if reset {
+		// The cursor named the view that went missing: the preparation starts over.
+		cursor = ""
+	}
 	if err := s.prepareContentMutationOrderFence(canonical, &meta); err != nil {
 		return PublicHistoryPreparationResult{}, err
 	}

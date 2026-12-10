@@ -42,6 +42,10 @@ func (s *JSONLStore) preparePublicAppend(
 	}
 	if original.PublicHistoryPreparation != nil || original.PublicHistoryVersion < 0 ||
 		next.PublicHistoryVersion < 0 {
+		if original.PublicHistoryPreparation != nil && original.PublicHistoryVersion >= 0 {
+			// Tell again: the notice may have been lost, as when the boot sweep found the lock taken.
+			s.queuePublicPreparation(key)
+		}
 		return publicHistoryChange{}, nil
 	}
 	if projectionUnavailable {

@@ -26,13 +26,15 @@
 //
 // # Known gaps
 //
-//   - The shell tool (exec) does not take the lock. It refuses rm, mv and
-//     truncate on the store's files in sessions/ (pkg/tools/shell_session_guard.go)
-//     and any command on sessions/.locks; a redirection, cp over a file, sed -i,
-//     a script, base64 or a sub-shell still reach them, so the refusal catches
+//   - The shell tool (exec) does not take the lock. It refuses rm, mv, truncate
+//     and unlink on sessions/ and on any name directly in it but .locks, and any
+//     command on sessions/.locks (pkg/tools/shell_session_guard.go, whose
+//     shortcut comment lists what still gets through), so the refusal catches
 //     accidents, not a determined agent. A .jsonl.public removed anyway no
 //     longer locks the session: the next write under the lock resets the view
 //     to Version 0 and the projector's owner rebuilds it (public_history_reset.go).
+//     A .jsonl.public emptied in place, or a .meta.json removed or emptied,
+//     still breaks the view or the session.
 //   - A listing may show a stale meta until the next write or turn in that
 //     session (no TTL). A turn rereads the session's meta once at its start.
 //   - JSONLBackend.RefreshSession (pkg/session) resolves aliases through the

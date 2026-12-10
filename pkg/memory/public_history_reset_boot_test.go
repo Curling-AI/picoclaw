@@ -162,6 +162,35 @@ func TestReconcilePublicHistoryResumesAPreparation(t *testing.T) {
 	assertPublicContents(t, s, k)
 }
 
+// A rollout's new pod sweeps while the old one still holds a session with a
+// pending preparation: the sweep skips it, and the session's next append tells
+// the new pod's projector.
+func TestPendingPreparationSkippedByTheSweepIsToldOnTheNextAppend(t *testing.T) {
+	k := "sk_v1_boot_busy"
+	old, _ := newNotifiedStore(t, k, "one", "two")
+	removeFiles(t, old.publicHistoryPath(k))
+	if err := old.AddFullMessage(t.Context(), k, providers.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewJSONLStore(old.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector := &notifyingProjector{}
+	s.SetPublicHistoryProjector(projector)
+	release := forgeUnderSessionLock(t, old, k)
+	due, err := s.ReconcilePublicHistory(t.Context())
+	release()
+	if err != nil || len(due) != 0 {
+		t.Fatalf("sweep with the lock taken = %q, %v; want the session skipped", due, err)
+	}
+	if err = s.AddFullMessage(t.Context(), k, providers.Message{Role: "user", Content: "four"}); err != nil {
+		t.Fatal(err)
+	}
+	assertNotices(t, projector, k)
+	assertPublicContents(t, s, k)
+}
+
 func forgeVersion0(t *testing.T, s *JSONLStore, key string) {
 	t.Helper()
 	meta := diskMeta(t, s, key)

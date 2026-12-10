@@ -8,6 +8,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -260,6 +261,34 @@ func TestResetWithoutTheLeaseKeepsTheIndex(t *testing.T) {
 	if after := fileSnapshot(t, s, k); !maps.Equal(after, before) {
 		t.Fatal("the reset removed files without the lease")
 	}
+}
+
+// A .public removed while its view is being prepared restarts the
+// preparation; the cursor it handed out names the view that went missing.
+func TestPublicSourceRemovedDuringPreparation(t *testing.T) {
+	k := "sk_v1_reset_preparing"
+	contents := make([]string, 0, 150)
+	for i := range 150 {
+		contents = append(contents, fmt.Sprintf("message %d", i))
+	}
+	s, _ := newNotifiedStore(t, k, contents...)
+	forgeVersion0(t, s, k)
+	p, err := s.PreparePublicHistory(t.Context(), k, "")
+	for i := 0; err == nil && !p.Ready && i < 2; i++ {
+		p, err = s.PreparePublicHistory(t.Context(), k, p.Cursor)
+	}
+	if err != nil || p.Ready {
+		t.Fatalf("fixture: preparation ready=%v err=%v; want it partway", p.Ready, err)
+	}
+	removeFiles(t, s.publicHistoryPath(k))
+	restarted, err := s.PreparePublicHistory(t.Context(), k, p.Cursor)
+	if err != nil {
+		t.Fatal("prepare after the source went missing:", err)
+	}
+	if restarted.Cursor == p.Cursor {
+		t.Fatal("the preparation kept the cursor of the missing view")
+	}
+	assertPublicContents(t, s, k)
 }
 
 func TestMissingPublicFilesBetweenAppends(t *testing.T) {
