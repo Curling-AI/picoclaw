@@ -115,6 +115,18 @@ func (al *AgentLoop) runTurn(
 		},
 	)
 
+	// Before SetupTurn, whose summary may already call a model: a session that
+	// cannot be reread would be answered from an empty history and fail on Save.
+	if err := ts.sessionRefreshErr; err != nil {
+		al.emitEvent(
+			runtimeevents.KindAgentError,
+			ts.eventMeta("runTurn", "turn.error"),
+			ErrorPayload{Stage: "session_refresh", Message: err.Error()},
+		)
+		turnStatus = TurnEndStatusError
+		return turnResult{status: TurnEndStatusError}, fmt.Errorf("session refresh failed: %w", err)
+	}
+
 	// SetupTurn extracts the one-time initialization phase.
 	exec, err := pipeline.SetupTurn(turnCtx, ts)
 	if err != nil {
