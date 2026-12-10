@@ -199,3 +199,14 @@ func TestConcurrentAdmissionOwnersCannotDuplicateTheEffectsClaim(t *testing.T) {
 		t.Error("finished admission left the winner's deleted one-shot in the losing store")
 	}
 }
+
+// A condition-only edit is an edit: an admission taken before it does not
+// carry the old condition's run.
+func TestSamePayloadComparesTheNotifyCondition(t *testing.T) {
+	before := CronPayload{Kind: "agent_turn", Message: "busca passagem", NotifyWhen: "abaixo de R$ 3.000"}
+	after := before
+	after.NotifyWhen = "abaixo de R$ 4.000"
+	if samePayload(before, after) || !samePayload(before, before) {
+		t.Fatal("samePayload must tell a changed notify_when apart")
+	}
+}

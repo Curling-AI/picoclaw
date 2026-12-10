@@ -46,6 +46,9 @@ type CronPayload struct {
 	// Connectors lists the canonical connector IDs this job uses. Record only:
 	// it neither grants nor removes access when the job runs.
 	Connectors []string `json:"connectors,omitempty"`
+	// NotifyWhen is the condition a run's result must meet to be delivered;
+	// runs where it does not hold end silently. (seucaranguejo fork)
+	NotifyWhen string `json:"notify_when,omitempty"`
 }
 
 type CronJobState struct {
@@ -1058,7 +1061,7 @@ func samePayload(a, b CronPayload) bool {
 	return a.Kind == b.Kind && a.Message == b.Message && a.Command == b.Command &&
 		a.Channel == b.Channel && a.To == b.To && a.Model == b.Model &&
 		a.LoopSlug == b.LoopSlug && a.RoundKind == b.RoundKind && a.GoalID == b.GoalID &&
-		slices.Equal(a.Connectors, b.Connectors)
+		a.NotifyWhen == b.NotifyWhen && slices.Equal(a.Connectors, b.Connectors)
 }
 
 func sameSchedule(a, b CronSchedule) bool {
