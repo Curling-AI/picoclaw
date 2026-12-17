@@ -18,7 +18,7 @@ RUN pnpm build:backend
 # ============================================================
 # Stage 2: Build Go binaries (picoclaw + picoclaw-launcher)
 # ============================================================
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 RUN apk add --no-cache git make
 
@@ -53,7 +53,7 @@ RUN CONFIG_PKG=github.com/sipeed/picoclaw/pkg/config && \
 # ============================================================
 FROM alpine:3.23
 
-RUN apk add --no-cache ca-certificates tzdata curl
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata curl
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -q --spider http://localhost:18790/health || exit 1

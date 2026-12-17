@@ -238,6 +238,26 @@ func TestListSkillsInvalidSkillSkipped(t *testing.T) {
 	assert.Equal(t, "good-skill", skills[0].Name)
 }
 
+func TestListSkillsBodyEndingInPartialTableRow(t *testing.T) {
+	tmp := t.TempDir()
+	global := filepath.Join(tmp, "global")
+
+	createSkillDir(t, global, "good-skill", "good-skill", "desc")
+	partialDir := filepath.Join(global, "partial-table")
+	require.NoError(t, os.MkdirAll(partialDir, 0o755))
+	content := "---\nname: partial-table\ndescription: desc\n---\n\n| a | b |\n|---|---|\n| 1 | "
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "SKILL.md"), []byte(content), 0o644))
+
+	sl := NewSkillsLoader(filepath.Join(tmp, "workspace"), global, "")
+	skills := sl.ListSkills()
+
+	names := make([]string, 0, len(skills))
+	for _, s := range skills {
+		names = append(names, s.Name)
+	}
+	assert.ElementsMatch(t, []string{"good-skill", "partial-table"}, names)
+}
+
 func TestListSkillsEmptyAndNonexistentDirs(t *testing.T) {
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspace")

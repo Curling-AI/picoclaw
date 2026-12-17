@@ -420,6 +420,30 @@ func TestMarkdownToHTML(t *testing.T) {
 </ol>`,
 		},
 		{
+			name:     "paragraph after a quoted list with a fenced code block",
+			md:       "> - ```\n>   x\n>   ```\n\nafter",
+			rendered: "<blockquote>\n<ul>\n<li>\n<pre><code>\nx\n</code></pre>\n</li>\n</ul>\n</blockquote>\n\n<p>after</p>",
+		},
+		{
+			name: "table whose last row is cut off",
+			md:   "a | b\n---|---\n1 | ",
+			rendered: `<table>
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td>1</td>
+<td></td>
+</tr>
+</tbody>
+</table>`,
+		},
+		{
 			// Definition list syntax is not enabled; the term and definition are
 			// rendered as a plain paragraph rather than <dl>/<dt>/<dd> elements.
 			name:     "definition list syntax renders as plain paragraph",

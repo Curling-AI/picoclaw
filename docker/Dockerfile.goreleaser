@@ -1,8 +1,8 @@
-FROM alpine:3.21
+FROM alpine:3.23
 
 ARG TARGETPLATFORM
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
 
 COPY $TARGETPLATFORM/picoclaw /usr/local/bin/picoclaw
 COPY docker/entrypoint.sh /entrypoint.sh
