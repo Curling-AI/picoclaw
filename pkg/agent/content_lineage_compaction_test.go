@@ -124,19 +124,58 @@ func TestContentLineageContextCompactionPropagatesCancellation(t *testing.T) {
 	}
 }
 
-func TestContentLineageSummaryRejectsConcurrentAppendWithoutPartialSummary(t *testing.T) {
+// duringSummaryProvider runs during while the summarizer waits on its call.
+type duringSummaryProvider struct{ during func() }
+
+func (p *duringSummaryProvider) Chat(
+	context.Context, []providers.Message, []providers.ToolDefinition, string, map[string]any,
+) (*providers.LLMResponse, error) {
+	p.during()
+	return &providers.LLMResponse{Content: "resumo"}, nil
+}
+
+func (p *duringSummaryProvider) GetDefaultModel() string { return "mock-model" }
+
+func TestContentLineageSummaryKeepsWhatWasAppendedDuringTheSummary(t *testing.T) {
 	al, store, before, key := newContentCompactionLoop(t)
 	agent := al.registry.GetDefaultAgent()
 	agent.KeepLastMessages = 2
 	agent.Provider = &appendingProvider{sessions: agent.Sessions, key: key}
+	agent.Sessions.SetSummary(key, "resumo anterior")
 	events, closeEvents := subscribeRuntimeEventsForTest(t, al, 8, runtimeevents.KindAgentSessionSummarize)
 	defer closeEvents()
 	manager := al.contextManager.(*legacyContextManager)
 	manager.summarizeSession(context.Background(), agent, key, nil)
 	after, err := store.ReadHistoryContentFrame(t.Context(), key)
-	if err != nil || len(after.Entries) != len(before.Entries)+1 || after.Summary != before.Summary ||
-		after.Entries[len(after.Entries)-1].Message.Content != "entrega durante o resumo" {
-		t.Fatal("summary applied a stale cut or lost a concurrent append", after, err)
+	if err != nil || after.Summary != "resumo" || len(after.Entries) != 4 ||
+		*after.Entries[0].Ref != *before.Entries[2].Ref ||
+		after.Entries[3].Message.Content != "entrega durante o resumo" {
+		t.Fatal("a message appended during the summary discarded it, or was lost", after, err)
+	}
+	event := waitForRuntimeEvent(t, events, time.Second, func(event runtimeevents.Event) bool {
+		return event.Kind == runtimeevents.KindAgentSessionSummarize
+	})
+	if payload, ok := event.Payload.(SessionSummarizePayload); !ok || payload.KeptMessages != 4 {
+		t.Fatal("event does not count the appended message as kept", event.Payload)
+	}
+}
+
+func TestContentLineageSummaryRejectsConcurrentRollbackWithoutPartialSummary(t *testing.T) {
+	al, store, before, key := newContentCompactionLoop(t)
+	agent := al.registry.GetDefaultAgent()
+	agent.KeepLastMessages = 2
+	agent.Provider = &duringSummaryProvider{during: func() {
+		agent.Sessions.SetHistory(key, agent.Sessions.GetHistory(key)[:4])
+		agent.Sessions.AddMessage(key, "user", "pergunta refeita")
+	}}
+	events, closeEvents := subscribeRuntimeEventsForTest(t, al, 8, runtimeevents.KindAgentSessionSummarize)
+	defer closeEvents()
+	manager := al.contextManager.(*legacyContextManager)
+	manager.summarizeSession(context.Background(), agent, key, nil)
+	after, err := store.ReadHistoryContentFrame(t.Context(), key)
+	if err != nil || len(after.Entries) != len(before.Entries) || after.Summary != before.Summary ||
+		after.Entries[4].Message.Content != "pergunta refeita" {
+		t.Fatal("summary of a removed message was committed", after, err)
 	}
 	if pending, pendingErr := store.ReadPendingHistoryCompaction(
 		t.Context(),
@@ -147,6 +186,21 @@ func TestContentLineageSummaryRejectsConcurrentAppendWithoutPartialSummary(t *te
 	}
 	if len(collectRuntimeEventStream(events)) != 0 {
 		t.Fatal("rejected CAS emitted a successful summary event")
+	}
+}
+
+func confirmPendingCompaction(t *testing.T, store *memory.JSONLStore, key string) {
+	t.Helper()
+	pending, err := store.ReadPendingHistoryCompaction(t.Context(), key)
+	if err != nil || pending.MutationID == "" {
+		t.Fatal("no compaction to confirm", pending, err)
+	}
+	if err = store.AcknowledgeHistoryCompaction(t.Context(), key, memory.ContentArchiveAck{
+		DomainID: pending.DomainID, MutationID: pending.MutationID,
+		BeforeState: pending.BeforeState, AfterState: pending.AfterState,
+		Archived: pending.Dropped, ArchiveCommitID: "archived",
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

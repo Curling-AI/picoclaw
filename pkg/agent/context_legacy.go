@@ -44,6 +44,10 @@ func (m *legacyContextManager) CompactionState(sessionKey string) CompactionStat
 	if !ok {
 		return CompactionState{}
 	}
+	// A finished summary waiting for the running turn is not compacting.
+	if m.al.mirror.awaitsRelease(sessionKey) {
+		return CompactionState{}
+	}
 	entry, ok := v.(*compactionEntry)
 	if !ok {
 		return CompactionState{Active: true}
@@ -375,19 +379,24 @@ func (m *legacyContextManager) summarizeSession(
 
 	if finalSummary != "" {
 		var transition *memory.ContentTransition
-		if view.frame != nil {
-			transition, err = view.commit(ctx, sessionKey, finalSummary, safeCut)
-			if err != nil {
-				// Strict CAS rejects a concurrent append/edit in its entirety. A
-				// later summarization starts from a fresh frame and recalculates.
-				logger.WarnCF(
-					"agent",
-					"Summary did not match current content state",
-					map[string]any{"error": err.Error(), "duration_ms": time.Since(started).Milliseconds()},
-				)
+		elapsed := time.Since(started)
+		m.al.writeBetweenTurns(sessionKey, func() {
+			if view.frame != nil {
+				// The wait for a running turn does not count against the timeout.
+				transition, err = view.commit(context.WithoutCancel(ctx), sessionKey, finalSummary, safeCut)
+				if err != nil {
+					// Strict CAS rejects a concurrent edit or removal in its entirety. A
+					// later summarization starts from a fresh frame and recalculates.
+					logger.WarnCF(
+						"agent",
+						"Summary did not match current content state",
+						map[string]any{"error": err.Error(), "duration_ms": elapsed.Milliseconds()},
+					)
+					return
+				}
+				keepCount = len(transition.Retained)
 				return
 			}
-		} else {
 			agent.Sessions.SetSummary(sessionKey, finalSummary)
 			// O resumo cobre as safeCut primeiras mensagens. O que foi gravado durante
 			// as chamadas ao LLM (o turno seguinte, uma entrega espelhada) entrou no
@@ -400,8 +409,10 @@ func (m *legacyContextManager) summarizeSession(
 			agent.Sessions.TruncateHistory(sessionKey, keepCount)
 			if err = agent.Sessions.Save(sessionKey); err != nil {
 				logger.WarnCF("agent", "Summary could not be saved", map[string]any{"error": err.Error()})
-				return
 			}
+		})
+		if err != nil {
+			return
 		}
 		m.al.emitEvent(
 			runtimeevents.KindAgentSessionSummarize,

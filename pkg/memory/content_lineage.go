@@ -77,6 +77,8 @@ type ContentFrame struct {
 // ContentCompactionPlan retains an exact unchanged suffix of a previously read
 // frame. Any concurrent mutation rejects the whole plan, including its summary.
 // Reusing MutationID replays the same committed result; it never applies twice.
+// AllowAppended excepts messages appended at the end since that frame, which
+// stay after Retained; the frame's own rows and BeforeSummary must be unchanged.
 type ContentCompactionPlan struct {
 	MutationID    string       `json:"mutationId"`
 	DomainID      string       `json:"domainId"`
@@ -84,6 +86,8 @@ type ContentCompactionPlan struct {
 	Retained      []ContentRef `json:"retained"`
 	SummaryInputs []ContentRef `json:"summaryInputs"`
 	Summary       string       `json:"summary"`
+	AllowAppended bool         `json:"allowAppended,omitempty"`
+	BeforeSummary string       `json:"beforeSummary,omitempty"`
 }
 
 // ContentTransition carries metadata only. Payload for either immutable side

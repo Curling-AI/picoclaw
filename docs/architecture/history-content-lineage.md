@@ -75,6 +75,21 @@ the whole plan with `ErrContentStateChanged`. It applies no stale summary or
 cut; the next attempt reads and recalculates a fresh view. Uninitialized sources
 and unsupported backends retain the established legacy compaction behavior.
 
+A plan with `AllowAppended` excepts one change: messages appended at the end
+after its frame, such as the next turn written while the summary was made. The
+frame's refs must still be the exact start of the active window and the summary
+must still be `BeforeSummary`. The appended rows stay after the retained ones,
+and the transition starts at the token it replaced, not at the plan's. The
+legacy `ContextManager` always asks for it.
+
+The legacy `ContextManager` commits a finished summary only when no turn holds
+the session, and before the next one starts: a stopped turn writes back the
+history it started from, which would undo the summary and leave the identity
+unavailable. A summary that another process commits, during a rolling deploy,
+can still land under a turn. Stopping that turn then cuts back to what the
+compaction kept of its restore point, matched by ref, and leaves the summary
+alone. Within the archive deadline that cut is refused, like any other rewrite.
+
 Summary, active window, refs and one pending transition are committed together
 through the existing OLD/NEW journal. A repeated mutation UUID with the same
 plan returns the same result. The compression/summarization event carries that
