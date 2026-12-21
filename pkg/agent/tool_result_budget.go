@@ -209,17 +209,21 @@ func removeSavedToolOutput(path string) {
 
 // truncateToolResult keeps the start and the end of content, total runes long,
 // within limit runes, notes included. savedPath is where the full output went,
-// or "". It slices by byte offsets found rune by rune: a []rune of an 18MB
-// output would cost four times its size.
+// or "".
 func truncateToolResult(content string, total, limit int, savedPath string) string {
 	notice := truncatedToolResultNotice(total, savedPath)
+	return notice + keepStartAndEnd(content, total, limit-utf8.RuneCountInString(notice), omittedToolOutputMarker)
+}
+
+// keepStartAndEnd keeps content's start and end within limit runes, joined by
+// marker(omitted runes); byte offsets, since a []rune would quadruple its size.
+func keepStartAndEnd(content string, total, limit int, marker func(omitted int) string) string {
 	// The omitted count is below total, so this marker is never shorter than
 	// the real one.
-	markerRunes := utf8.RuneCountInString(omittedToolOutputMarker(total))
-	keep := max(limit-utf8.RuneCountInString(notice)-markerRunes, 0)
+	keep := max(limit-utf8.RuneCountInString(marker(total)), 0)
 	head := int(float64(keep) * toolOutputHeadShare)
 	start, end := headAndTail(content, head, keep-head)
-	return notice + start + omittedToolOutputMarker(total-keep) + end
+	return start + marker(total-keep) + end
 }
 
 // headAndTail returns the first head and the last tail runes of content,

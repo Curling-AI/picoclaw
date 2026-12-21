@@ -262,6 +262,7 @@ func (al *AgentLoop) runTurn(
 				// The screen places the message as the person sent it; the model
 				// and the history get its audio transcribed.
 				pm := al.transcribeJoinedAudio(turnCtx, ts, sent)
+				pm.Content = al.boundUserMessage(ts, pm.Content)
 				resolved := resolveMediaRefs([]providers.Message{pm}, al.mediaStore, maxMediaSize, 0)
 				messages = append(messages, resolved...)
 				totalContentLen += len(pm.Content)
