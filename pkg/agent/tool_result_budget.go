@@ -90,28 +90,48 @@ const (
 // full output.
 func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content string) string {
 	limit := al.cfg.Tools.GetMaxResultChars()
-	if len(content) <= limit {
+	over, ok := saveOversized(ts, toolName, content, limit)
+	if !ok {
 		return content
+	}
+	over.fields["tool"] = toolName
+	if over.err == nil {
+		ts.recordSavedToolOutput(over.path)
+	}
+	logger.WarnCF("agent", "Tool result over the limit; trimmed before entering the turn", over.fields)
+	return truncateToolResult(content, over.total, limit, over.path)
+}
+
+// oversized is content past its limit, saved in full for its trimmed form to
+// point at; fields describe it for the log.
+type oversized struct {
+	total  int
+	path   string
+	err    error
+	fields map[string]any
+}
+
+// saveOversized saves content past limit runes under stem; false when it fits.
+func saveOversized(ts *turnState, stem, content string, limit int) (oversized, bool) {
+	if len(content) <= limit {
+		return oversized{}, false
 	}
 	total := utf8.RuneCountInString(content)
 	if total <= limit {
-		return content
+		return oversized{}, false
 	}
-	fields := map[string]any{
-		"tool":        toolName,
+	over := oversized{total: total, fields: map[string]any{
 		"chars":       total,
 		"limit":       limit,
 		"session_key": ts.sessionKey,
-	}
-	path, err := saveToolOutput(ts.workspace, toolName, content)
-	if err != nil {
-		fields["error"] = err.Error()
+	}}
+	over.path, over.err = saveToolOutput(ts.workspace, stem, content)
+	if over.err != nil {
+		over.fields["error"] = over.err.Error()
 	} else {
-		fields["saved_to"] = path
-		ts.recordSavedToolOutput(path)
+		over.fields["saved_to"] = over.path
 	}
-	logger.WarnCF("agent", "Tool result over the limit; trimmed before entering the turn", fields)
-	return truncateToolResult(content, total, limit, path)
+	return over, true
 }
 
 // saveToolOutput stores content under a name made from its hash: the same

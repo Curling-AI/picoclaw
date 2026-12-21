@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
 // savedMessage fails the test unless kept holds the start and the end of full
@@ -43,39 +45,63 @@ func savedMessage(t *testing.T, where, kept, full string) {
 	}
 }
 
+// readerTurn is a turn whose model may call read_file, with a workspace.
+func readerTurn(t *testing.T) *turnState {
+	t.Helper()
+	registry := tools.NewToolRegistry()
+	registry.Register(fakeTool{name: readFileToolName})
+	return &turnState{workspace: t.TempDir(), agent: &AgentInstance{Tools: registry}}
+}
+
 func TestBoundUserMessage(t *testing.T) {
 	limit := config.DefaultToolMaxResultChars
 	al := &AgentLoop{cfg: &config.Config{}}
-
-	t.Run("a message at the limit stays whole", func(t *testing.T) {
-		ts := &turnState{workspace: t.TempDir()}
-		content := strings.Repeat("ç", limit) // more bytes than the limit, as many runes
-		if got := al.boundUserMessage(ts, content); got != content {
-			t.Fatal("a message at the limit was changed")
-		}
-		if entries, _ := os.ReadDir(filepath.Join(ts.workspace, "artifacts", toolOutputDir)); len(entries) != 0 {
-			t.Fatalf("saved %d files for a message within the limit", len(entries))
-		}
-	})
+	// The start goes first: channels tag the sender there.
+	longer := "[SENDER id=1 name=Ana]\ninício da mensagem " + strings.Repeat("ação ", limit/4) + " fim da mensagem"
 
 	t.Run("a longer message keeps its start and end and is saved whole", func(t *testing.T) {
-		ts := &turnState{workspace: t.TempDir()}
-		// The start goes first: channels tag the sender there.
-		content := "[SENDER id=1 name=Ana]\ninício da mensagem " + strings.Repeat("ação ", limit/4) + " fim da mensagem"
-		got := al.boundUserMessage(ts, content)
-		if !strings.HasPrefix(got, content[:64]) {
+		got := al.boundUserMessage(readerTurn(t), longer)
+		if !strings.HasPrefix(got, longer[:64]) {
 			t.Fatalf("the trimmed message does not open with its start:\n%.100s", got)
 		}
-		savedMessage(t, "trimmed", got, content)
+		savedMessage(t, "trimmed", got, longer)
 	})
 
-	t.Run("a longer message that cannot be saved stays whole", func(t *testing.T) {
-		ts := &turnState{} // no workspace to save it in
-		content := strings.Repeat("a", limit+1)
-		if got := al.boundUserMessage(ts, content); got != content {
-			t.Fatal("trimmed a message whose full text was not saved")
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		content string
+		turn    func(*turnState)
+	}{
+		// More bytes than the limit, as many runes.
+		{"a message at the limit", strings.Repeat("ç", limit), func(*turnState) {}},
+		{"a longer message with nowhere to save it", longer, func(ts *turnState) { ts.workspace = "" }},
+		{"a longer message in a turn without history", longer, func(ts *turnState) { ts.opts.NoHistory = true }},
+		{"a longer message with no read_file to reach it", longer, func(ts *turnState) {
+			ts.agent = &AgentInstance{Tools: tools.NewToolRegistry()}
+		}},
+		{"a longer message in a turn whose tools are off", longer, func(ts *turnState) {
+			ts.profile = config.EffectiveTurnProfile{Enabled: true, ToolsMode: config.TurnProfileModeOff}
+		}},
+		{"a longer message in a turn that allows other tools only", longer, func(ts *turnState) {
+			ts.profile = config.EffectiveTurnProfile{
+				Enabled:      true,
+				ToolsMode:    config.TurnProfileModeCustom,
+				AllowedTools: []string{"web_search"},
+			}
+		}},
+	} {
+		t.Run(tc.name+" stays whole", func(t *testing.T) {
+			ts := readerTurn(t)
+			dir := filepath.Join(ts.workspace, "artifacts", toolOutputDir)
+			tc.turn(ts)
+			if got := al.boundUserMessage(ts, tc.content); got != tc.content {
+				t.Fatal("the message was changed")
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Fatalf("saved %d files for a message that stays whole", len(entries))
+			}
+		})
+	}
 }
 
 // The message starting the turn, one sent meanwhile (read by the first steering
@@ -103,6 +129,7 @@ func TestOversizedMessagesEnterTheTurnTrimmed(t *testing.T) {
 				mu.Unlock()
 			}}
 			cfg := testConfig(t)
+			cfg.Tools.ReadFile.Enabled = true
 			cfg.Agents.Defaults.ContextWindow = 100_000
 			al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
 			t.Cleanup(al.Close)
@@ -155,5 +182,163 @@ func TestOversizedMessagesEnterTheTurnTrimmed(t *testing.T) {
 				savedMessage(t, "session", stored[at].Content, full)
 			}
 		})
+	}
+}
+
+// With history off the turn stores nothing it is sent, a saved copy included,
+// and has no session to grow: both ways in leave the message whole.
+func TestOversizedMessagesStayWholeWithoutHistory(t *testing.T) {
+	var mu sync.Mutex
+	var calls [][]providers.Message
+	provider := &capturingMockProvider{response: "ack", captureFn: func(messages []providers.Message) {
+		mu.Lock()
+		calls = append(calls, slices.Clone(messages))
+		mu.Unlock()
+	}}
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true // what keeps it whole is the history, not a missing reader
+	cfg.Agents.Defaults.TurnProfile = config.TurnProfileConfig{
+		Enabled: true,
+		History: config.TurnProfileBlock{Mode: config.TurnProfileModeOff},
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(al.Close)
+
+	limit := config.DefaultToolMaxResultChars
+	opening := "start of the opening message " + strings.Repeat("a", limit) + " end of the opening message"
+	steered := "start of the message sent meanwhile " + strings.Repeat(
+		"b",
+		limit,
+	) + " end of the message sent meanwhile"
+	if err := al.Steer(providers.Message{Role: "user", Content: steered}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		opening,
+		"agent:main:no-history",
+		"test",
+		"chat1",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, full := range []string{opening, steered} {
+		whole := slices.ContainsFunc(calls, func(call []providers.Message) bool {
+			return slices.ContainsFunc(
+				call,
+				func(m providers.Message) bool { return strings.Contains(m.Content, full) },
+			)
+		})
+		if !whole {
+			t.Fatalf("no model call got the message starting %q whole", full[:32])
+		}
+	}
+	dir := filepath.Join(cfg.Agents.Defaults.Workspace, "artifacts", toolOutputDir)
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("saved %d files in a turn without history", len(entries))
+	}
+}
+
+// An async subturn's result can arrive while a tool runs; the turn takes it
+// in after the tool, bounded like a message.
+func TestOversizedSubTurnResultArrivingDuringAToolEntersTrimmed(t *testing.T) {
+	limit := config.DefaultToolMaxResultChars
+	result := "start of the subturn result " + strings.Repeat("c", limit) + " end of the subturn result"
+	tool := &bigOutputTool{size: 100, onCall: func(ctx context.Context, _ int) {
+		ts := turnStateFromContext(ctx)
+		ts.pendingResults = make(chan *tools.ToolResult, 1)
+		ts.pendingResults <- &tools.ToolResult{ForLLM: result}
+	}}
+	provider := &windowedToolProvider{toolRounds: 1}
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
+	cfg.Agents.Defaults.KeepLastMessages = noPostTurnSummary
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(al.Close)
+	al.RegisterTool(tool)
+	const sessionKey = "agent:main:subturn-result"
+	if _, err := al.ProcessDirectWithChannel(context.Background(), "go", sessionKey, "test", "chat1"); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := provider.turnCalls()
+	if len(calls) < 2 || !strings.Contains(calls[len(calls)-1].content, result[:32]) {
+		t.Fatal("the call after the tool lacks the subturn result")
+	}
+	for _, call := range calls {
+		if strings.Contains(call.content, result) {
+			t.Fatal("a model call got the subturn result whole")
+		}
+	}
+	stored := al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(sessionKey)
+	at := slices.IndexFunc(stored, func(m providers.Message) bool { return strings.Contains(m.Content, result[:32]) })
+	if at < 0 {
+		t.Fatal("the session lacks the subturn result")
+	}
+	savedMessage(t, "session", stored[at].Content, subTurnResultPromptMessage(result).Content)
+}
+
+func TestMessageLimit(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	for _, tc := range []struct {
+		name                  string
+		window, percent, keep int
+		want                  int
+	}{
+		{"a window whose share passes the tool limit keeps it", 1_000_000, 50, 6, config.DefaultToolMaxResultChars},
+		{"a smaller window gets its share", 100_000, 75, 4, 75_000 / 6 * 5 / 2},
+		{"a share below the floor gets the floor", 16_384, 75, 1000, minMessageLimit},
+		{"an unknown window keeps the tool limit", 0, 75, 4, config.DefaultToolMaxResultChars},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := &turnState{agent: &AgentInstance{
+				ContextWindow:         tc.window,
+				SummarizeTokenPercent: tc.percent,
+				KeepLastMessages:      tc.keep,
+			}}
+			if got := al.messageLimit(ts); got != tc.want {
+				t.Fatalf("messageLimit = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A session fed only messages past its window's share was cut after every
+// turn: what it kept already crossed the threshold.
+func TestOversizedMessagesLetTheSessionStayBelowTheThreshold(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
+	// Under the tool limit, a message here is still a third of the threshold.
+	cfg.Agents.Defaults.ContextWindow = 100_000
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
+	t.Cleanup(al.Close)
+	sessions := al.GetRegistry().GetDefaultAgent().Sessions
+
+	const sessionKey, turns = "agent:main:message-share", 12
+	cuts, kept := 0, 0
+	for turn := range turns {
+		message := fmt.Sprintf("message %02d ", turn) + strings.Repeat("lorem ipsum dolor sit amet, ", 3_500)
+		if _, err := al.ProcessDirectWithChannel(
+			context.Background(),
+			message,
+			sessionKey,
+			"test",
+			"chat1",
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitForSummaries(t, al, sessionKey)
+		// A turn adds the message and its answer; fewer means the history was cut.
+		n := len(sessions.GetHistory(sessionKey))
+		if n < kept+2 {
+			cuts++
+		}
+		kept = n
+	}
+	if cuts > turns/3 {
+		t.Fatalf("the history was cut after %d of %d turns", cuts, turns)
 	}
 }

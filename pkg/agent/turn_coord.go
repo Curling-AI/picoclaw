@@ -235,17 +235,8 @@ func (al *AgentLoop) runTurn(
 		}
 
 		// Poll for pending SubTurn results (from HEAD)
-		if ts.pendingResults != nil {
-			select {
-			case result, ok := <-ts.pendingResults:
-				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
-					msg := subTurnResultPromptMessage(content)
-					pendingMessages = append(pendingMessages, msg)
-				}
-			default:
-				// No results available
-			}
+		if msg, ok := al.nextSubTurnResult(ts); ok {
+			pendingMessages = append(pendingMessages, msg)
 		}
 
 		// Inject pending steering messages
