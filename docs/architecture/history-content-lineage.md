@@ -88,8 +88,10 @@ the session, and before the next one starts: a stopped turn writes back the
 history it started from, which would undo the summary and leave the identity
 unavailable. A summary that another process commits, during a rolling deploy,
 can still land under a turn. Stopping that turn then cuts back to what the
-compaction kept of its restore point, matched by ref, and leaves the summary
-alone; after a `/clear`, a new content domain, it restores nothing. Within the
+compaction kept of its restore point, matched by occurrence, puts back the
+current revision of a message another process edited, and leaves the summary
+alone. After a `/clear`, a new content domain, it restores nothing, even when
+the turn started on an empty session. Within the
 archive deadline that cut is refused, like any other rewrite. A process from
 before this rule still writes its restore point back, so during the rollout a
 turn stopped there under a summary the new process committed costs the session

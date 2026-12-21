@@ -427,6 +427,7 @@ func (m *legacyContextManager) summarizeSession(
 			agent.Sessions.TruncateHistory(sessionKey, keepCount)
 			if err = agent.Sessions.Save(sessionKey); err != nil {
 				logger.WarnCF("agent", "Summary could not be saved", map[string]any{"error": err.Error()})
+				return
 			}
 			committed = true
 		})

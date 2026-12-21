@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -392,11 +394,20 @@ func TestStoppedTurnKeepsASummaryThatKeptNoneOfItsRestorePoint(t *testing.T) {
 // Cleared by another process while the turn ran: stopping it brings back
 // neither the old history nor the old summary.
 func TestStoppedTurnLeavesASessionClearedWhileItRan(t *testing.T) {
-	for _, writtenAfter := range []bool{false, true} {
-		t.Run(fmt.Sprintf("writtenAfter=%t", writtenAfter), func(t *testing.T) {
+	for _, tc := range []struct{ startedEmpty, writtenAfter bool }{
+		{false, false}, {false, true}, {true, false}, {true, true},
+	} {
+		t.Run(fmt.Sprintf("startedEmpty=%t,writtenAfter=%t", tc.startedEmpty, tc.writtenAfter), func(t *testing.T) {
 			dir := t.TempDir()
 			al, store, _, key := newContentCompactionLoopAt(t, dir)
 			agent := al.registry.GetDefaultAgent()
+			if tc.startedEmpty {
+				agent.Sessions.SetHistory(key, nil)
+				if empty, err := store.ReadHistoryContentFrame(t.Context(), key); err != nil ||
+					empty.IdentityStatus != memory.ContentIdentityKnown || len(empty.Entries) != 0 {
+					t.Fatal("fixture: the session should be empty with a content identity", empty, err)
+				}
+			}
 			agent.Sessions.SetSummary(key, "resumo anterior")
 			ts := startTurn(al, agent, key, "turn-a")
 			defer al.clearActiveTurn(ts)
@@ -405,7 +416,7 @@ func TestStoppedTurnLeavesASessionClearedWhileItRan(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 0
-			if writtenAfter {
+			if tc.writtenAfter {
 				otherAgent.Sessions.AddMessage(key, "user", "pergunta depois do clear")
 				want = 1
 			}
@@ -446,5 +457,118 @@ func TestForcedCompressionCountsWhatWasAppendedBeforeItsCommit(t *testing.T) {
 	}
 	if left := len(agent.Sessions.GetHistory(key)); result.RemainingMessages != left {
 		t.Fatal("forced compression reports", result.RemainingMessages, "messages left, the session has", left)
+	}
+}
+
+// An edit keeps the message's occurrence: stopping the turn keeps every message
+// it started from, with the other process's edit.
+func TestStoppedTurnKeepsAnEditAnotherProcessMade(t *testing.T) {
+	for _, hardAbort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hardAbort=%t", hardAbort), func(t *testing.T) {
+			dir := t.TempDir()
+			al, store, before, key := newContentCompactionLoopAt(t, dir, "q1", "a1", "q2", "a2", "q3")
+			agent := al.registry.GetDefaultAgent()
+			ts := startTurn(al, agent, key, "turn-a")
+			defer al.clearActiveTurn(ts)
+			_, _, otherStore := startOtherProcess(t, dir, 2)
+			read, err := otherStore.ReadHistoryContentFrame(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := memory.ContentEditPlan{
+				DomainID: read.DomainID, BeforeState: read.StateToken, Entries: read.Entries, Summary: read.Summary,
+			}
+			plan.Entries[0].Message.Content = "q1 editada"
+			edited, err := otherStore.CommitHistoryContentEdit(t.Context(), key, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			confirmPendingMutation(t, otherStore, key)
+			if hardAbort {
+				if err = al.HardAbort(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = al.abortTurn(ts); err != nil {
+				t.Fatal("stop refused", err)
+			}
+			after, err := store.ReadHistoryContentFrame(t.Context(), key)
+			if err != nil || after.IdentityStatus != memory.ContentIdentityKnown || len(after.Entries) != 5 ||
+				after.Entries[0].Message.Content != "q1 editada" || *after.Entries[0].Ref != *edited.Entries[0].Ref ||
+				*after.Entries[4].Ref != *before.Entries[4].Ref {
+				t.Fatal("the stop lost the conversation or the other process's edit", after.Entries, err)
+			}
+		})
+	}
+}
+
+func confirmPendingMutation(t *testing.T, store *memory.JSONLStore, key string) {
+	t.Helper()
+	pending, err := store.ReadLatestHistoryContentMutation(t.Context(), key)
+	if err != nil || pending.Status != memory.ContentMutationPending {
+		t.Fatal("no mutation to confirm", pending, err)
+	}
+	tr := pending.Transition
+	if err = store.AcknowledgeHistoryContentMutation(t.Context(), key, memory.ContentMutationAppliedAck{
+		DomainID: tr.DomainID, MutationID: tr.MutationID, IntentDigest: tr.IntentDigest, Kind: tr.Kind,
+		BeforeState: tr.BeforeState, AfterState: tr.AfterState, Before: tr.Before, After: tr.After,
+		AppliedCommitID: "applied",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type failingSave struct{ session.SessionStore }
+
+func (failingSave) Save(string) error { return errors.New("disk full") }
+
+// A summary that was not saved does not tell subscribers it was.
+func TestSummaryThatFailsToSaveIsNotAnnounced(t *testing.T) {
+	al, sessions := newMirrorLoop(t)
+	agent := al.registry.GetDefaultAgent()
+	agent.KeepLastMessages = 2
+	sessions.SetHistory(mirrorChatSession, []providers.Message{
+		msg("user", "Q1"), msg("assistant", "A1"), msg("user", "Q2"), msg("assistant", "A2"), msg("user", "Q3"),
+	})
+	agent.Sessions = failingSave{sessions}
+	agent.Provider = &duringSummaryProvider{during: func() {}}
+	events, closeEvents := subscribeRuntimeEventsForTest(t, al, 8, runtimeevents.KindAgentSessionSummarize)
+	defer closeEvents()
+	(&legacyContextManager{al: al}).summarizeSession(context.Background(), agent, mirrorChatSession, nil)
+	select {
+	case event := <-events:
+		t.Fatal("an unsaved summary was announced", event.Payload)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Another process compacted the session and then cut its end, as a rollback
+// does: the stop keeps the compaction and, as before, puts back the cut end.
+func TestStoppedTurnKeepsACompactionFollowedByACut(t *testing.T) {
+	dir := t.TempDir()
+	al, store, _, key := newContentCompactionLoopAt(t, dir, "q1", "a1", "q2", "a2", "q3")
+	agent := al.registry.GetDefaultAgent()
+	ts := startTurn(al, agent, key, "turn-a")
+	defer al.clearActiveTurn(ts)
+	other, otherAgent, otherStore := startOtherProcess(t, dir, 4)
+	otherAgent.Provider = &duringSummaryProvider{during: func() {}}
+	other.contextManager.(*legacyContextManager).summarizeSession(context.Background(), otherAgent, key, nil)
+	confirmPendingCompaction(t, otherStore, key)
+	otherAgent.Sessions.SetHistory(key, otherAgent.Sessions.GetHistory(key)[:1])
+	if cut, err := store.ReadHistoryContentFrame(t.Context(), key); err != nil || len(cut.Entries) != 1 ||
+		cut.Entries[0].Message.Content != "q2" {
+		t.Fatal("fixture: the session should keep only q2", cut.Entries, err)
+	}
+	if _, err := al.abortTurn(ts); err != nil {
+		t.Fatal("stop refused", err)
+	}
+	after, err := store.ReadHistoryContentFrame(t.Context(), key)
+	got := make([]string, 0, len(after.Entries))
+	for _, entry := range after.Entries {
+		got = append(got, entry.Message.Content)
+	}
+	if err != nil || after.IdentityStatus != memory.ContentIdentityKnown || after.Summary != "resumo" ||
+		fmt.Sprint(got) != "[q2 a2 q3]" {
+		t.Fatal("the stop did not keep the compaction and put back the cut end", got, after.Summary, err)
 	}
 }

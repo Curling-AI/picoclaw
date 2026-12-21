@@ -387,7 +387,7 @@ type turnState struct {
 
 	restorePointHistory []providers.Message // nil until a reliable snapshot has been captured.
 	restorePointRefs    []memory.ContentRef // identity of each restorePointHistory message; nil when the session keeps none.
-	restorePointDomain  string              // content domain of restorePointRefs; empty when the session keeps none.
+	restorePointDomain  string              // content domain at the restore point; empty without a content identity.
 	restorePointSummary string
 	persistedMessages   []providers.Message
 	// savedToolOutputs are the full outputs this turn saved; see
@@ -899,15 +899,16 @@ func (ts *turnState) eventMeta(source, tracePath string) HookMeta {
 	}
 }
 
-func (ts *turnState) captureRestorePoint(history []providers.Message, refs []memory.ContentRef, summary string) {
+func (ts *turnState) captureRestorePoint(
+	history []providers.Message,
+	refs []memory.ContentRef,
+	domain, summary string,
+) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.restorePointHistory = append([]providers.Message{}, history...)
 	ts.restorePointRefs = refs
-	ts.restorePointDomain = ""
-	if len(refs) > 0 {
-		ts.restorePointDomain = refs[0].DomainID
-	}
+	ts.restorePointDomain = domain
 	ts.restorePointSummary = summary
 }
 
@@ -920,7 +921,7 @@ func (ts *turnState) moveRestorePointPastCompaction(store session.SessionStore) 
 	if domain == "" {
 		return
 	}
-	history, current, _, err := readRestorePoint(store, ts.sessionKey)
+	history, current, _, currentDomain, err := readRestorePoint(store, ts.sessionKey)
 	if err != nil {
 		logger.WarnCF("agent", "Cannot check session restore point against its compactions", map[string]any{
 			"session_key": ts.sessionKey,
@@ -928,25 +929,34 @@ func (ts *turnState) moveRestorePointPastCompaction(store session.SessionStore) 
 		})
 		return
 	}
-	if len(current) < len(history) {
+	if currentDomain == "" {
 		return // The identity is gone: the stop puts back what the turn started from.
 	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if len(current) > 0 && current[0].DomainID != domain {
-		// Cleared and written to since the turn started: none of it is the turn's.
+	if currentDomain != domain {
+		// Cleared since the turn started: none of it is the turn's to put back.
 		ts.restorePointHistory, ts.restorePointRefs = nil, nil
 		return
 	}
-	// A compaction that kept none of the restore point, or a /clear, leaves it empty.
+	// A compaction that kept none of the restore point leaves it empty.
 	dropped := len(ts.restorePointRefs)
 	if len(current) > 0 {
-		if at := slices.Index(ts.restorePointRefs, current[0]); at >= 0 {
+		if at := slices.IndexFunc(ts.restorePointRefs, func(ref memory.ContentRef) bool {
+			return ref.OccurrenceID == current[0].OccurrenceID
+		}); at >= 0 {
 			dropped = at
 		}
 	}
-	ts.restorePointHistory = ts.restorePointHistory[dropped:]
-	ts.restorePointRefs = ts.restorePointRefs[dropped:]
+	kept := slices.Clone(ts.restorePointHistory[dropped:])
+	keptRefs := slices.Clone(ts.restorePointRefs[dropped:])
+	// An edit keeps the occurrence: put back its current revision, not the one the turn read.
+	for i := range min(len(keptRefs), len(current)) {
+		if keptRefs[i].OccurrenceID == current[i].OccurrenceID {
+			kept[i], keptRefs[i] = history[i], current[i]
+		}
+	}
+	ts.restorePointHistory, ts.restorePointRefs = kept, keptRefs
 }
 
 func (ts *turnState) recordPersistedMessage(msg providers.Message) {
@@ -983,7 +993,7 @@ func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) {
 	if agent == nil || agent.Sessions == nil {
 		return
 	}
-	history, refs, summary, err := readRestorePoint(agent.Sessions, ts.sessionKey)
+	history, refs, summary, domain, err := readRestorePoint(agent.Sessions, ts.sessionKey)
 	if err != nil {
 		logger.WarnCF("agent", "Cannot capture session restore point", map[string]any{
 			"session_key": ts.sessionKey,
@@ -999,14 +1009,14 @@ func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) {
 		refs = refs[:min(len(refs), len(history))]
 	}
 
-	ts.captureRestorePoint(history, refs, summary)
+	ts.captureRestorePoint(history, refs, domain, summary)
 }
 
-// readRestorePoint returns no refs when the session has no content identity.
+// readRestorePoint returns no refs and no domain when the session has no content identity.
 func readRestorePoint(
 	store session.SessionStore,
 	key string,
-) ([]providers.Message, []memory.ContentRef, string, error) {
+) (history []providers.Message, refs []memory.ContentRef, summary, domain string, err error) {
 	if reader, ok := store.(memory.HistoryContentLineage); ok {
 		canonical := key
 		if resolver, supported := store.(interface{ ResolveSessionKey(key string) string }); supported {
@@ -1015,20 +1025,19 @@ func readRestorePoint(
 		frame, err := reader.ReadHistoryContentFrame(context.Background(), canonical)
 		if !errors.Is(err, memory.ErrHistoryUnsupported) {
 			if err != nil {
-				return nil, nil, "", err
+				return nil, nil, "", "", err
 			}
-			history := make([]providers.Message, len(frame.Entries))
-			var refs []memory.ContentRef
+			history = make([]providers.Message, len(frame.Entries))
 			for i, entry := range frame.Entries {
 				history[i] = entry.Message
 				if entry.Ref != nil {
 					refs = append(refs, *entry.Ref)
 				}
 			}
-			return history, refs, frame.Summary, nil
+			return history, refs, frame.Summary, frame.DomainID, nil
 		}
 	}
-	return store.GetHistory(key), nil, store.GetSummary(key), nil
+	return store.GetHistory(key), nil, store.GetSummary(key), "", nil
 }
 
 // ingestMessage calls the ContextManager's Ingest method for a persisted message.
