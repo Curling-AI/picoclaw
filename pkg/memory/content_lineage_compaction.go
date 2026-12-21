@@ -136,20 +136,24 @@ func (s *JSONLStore) CommitHistoryCompaction(
 		}
 		return state.Last.Transition, nil
 	}
-	if plan.DomainID != frame.DomainID || plan.BeforeState != frame.StateToken {
+	appended := plan.BeforeState != frame.StateToken
+	if plan.DomainID != frame.DomainID ||
+		appended && (!plan.AllowAppended || plan.BeforeSummary != frame.Summary) {
 		return ContentTransition{}, ErrContentStateChanged
 	}
 	if state.Pending != nil && !overdueCompaction(state.Pending) {
 		return ContentTransition{}, ErrContentLineagePending
 	}
 	released := state.Pending
-	if uuid.Validate(plan.MutationID) != nil || len(plan.Retained) > len(state.Rows) {
+	dropped := len(plan.SummaryInputs)
+	planned := dropped + len(plan.Retained)
+	if uuid.Validate(plan.MutationID) != nil || planned > len(state.Rows) ||
+		!appended && planned < len(state.Rows) || appended && planned != plan.BeforeEntries {
 		return ContentTransition{}, ErrContentStateChanged
 	}
-	dropped := len(state.Rows) - len(plan.Retained)
 	// A single Skip can represent an unchanged suffix, never an arbitrary
 	// selection. Check exact refs/revisions before writing summary or metadata.
-	if !sameContentRefs(plan.Retained, refsForLocators(state.Rows[dropped:])) ||
+	if !sameContentRefs(plan.Retained, refsForLocators(state.Rows[dropped:planned])) ||
 		!sameContentRefs(plan.SummaryInputs, refsForLocators(state.Rows[:dropped])) {
 		return ContentTransition{}, ErrContentStateChanged
 	}

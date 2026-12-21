@@ -579,11 +579,16 @@ func (al *AgentLoop) HardAbort(sessionKey string) error {
 // delivery stripe, so such a write lands either behind the turn (queued, written
 // when it ends) or after this cut.
 func (al *AgentLoop) rollBackAbortedTurn(sessionKey string, ts *turnState) {
+	// Another process may have compacted the session; its cached length is stale.
+	if ts.session == nil || refreshTurnSession(ts.session, sessionKey) != nil {
+		return
+	}
+	ts.moveRestorePointPastCompaction(ts.session)
 	ts.mu.RLock()
 	hasRestorePoint := ts.restorePointHistory != nil
 	historyLength := len(ts.restorePointHistory)
 	ts.mu.RUnlock()
-	if ts.session == nil || !hasRestorePoint {
+	if !hasRestorePoint {
 		return
 	}
 	stripe := al.mirror.stripe(sessionKey)

@@ -80,6 +80,9 @@ type deliveryMirror struct {
 	// cleared guarda quando cada sessão passou por /clear: o resultado de um
 	// trabalho lançado antes disso é da conversa apagada, não da nova.
 	cleared map[string]time.Time
+	// released holds, for each session whose summary waits for a turn to end,
+	// the channel closed when one lets go of it. See writeBetweenTurns.
+	released map[string]chan struct{}
 	// turns conta os turnos vivos por sessão. O activeTurnStates guarda um só
 	// por chave, e no webhook dois turnos da mesma sessão correm juntos (uma
 	// goroutine por requisição, sem reserva): o segundo sobrescreve o primeiro
@@ -119,6 +122,71 @@ func (m *deliveryMirror) endTurn(sessionKey string) {
 // mu.
 func (al *AgentLoop) mirrorBusyLocked(sessionKey string) bool {
 	return al.mirror.turns[sessionKey] > 0 || al.getActiveTurnState(sessionKey) != nil
+}
+
+// writeBetweenTurns runs write once no turn holds the session, before the next one: a stopped turn
+// writes back the history it started from. Past limit it gives up and reports false.
+func (al *AgentLoop) writeBetweenTurns(sessionKey string, limit time.Duration, write func()) bool {
+	stripe := al.mirror.stripe(sessionKey)
+	expired := time.NewTimer(limit)
+	defer expired.Stop()
+	for {
+		stripe.Lock()
+		released := al.releasedByTurn(sessionKey)
+		if released == nil {
+			defer stripe.Unlock()
+			write()
+			return true
+		}
+		stripe.Unlock()
+		select {
+		case <-released:
+		case <-expired.C:
+			al.mirror.stopAwaiting(sessionKey, released)
+			return false
+		}
+	}
+}
+
+// releasedByTurn returns the channel closed when a turn lets go of the
+// session, or nil when none holds it.
+func (al *AgentLoop) releasedByTurn(sessionKey string) <-chan struct{} {
+	al.mirror.mu.Lock()
+	defer al.mirror.mu.Unlock()
+	if !al.mirrorBusyLocked(sessionKey) {
+		return nil
+	}
+	if al.mirror.released[sessionKey] == nil {
+		if al.mirror.released == nil {
+			al.mirror.released = make(map[string]chan struct{})
+		}
+		al.mirror.released[sessionKey] = make(chan struct{})
+	}
+	return al.mirror.released[sessionKey]
+}
+
+func (m *deliveryMirror) signalReleased(sessionKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if released, ok := m.released[sessionKey]; ok {
+		close(released)
+		delete(m.released, sessionKey)
+	}
+}
+
+func (m *deliveryMirror) stopAwaiting(sessionKey string, released <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.released[sessionKey] == released {
+		delete(m.released, sessionKey)
+	}
+}
+
+func (m *deliveryMirror) awaitsRelease(sessionKey string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.released[sessionKey]
+	return ok
 }
 
 // SetDeliverySessionResolver liga o espelho. Sem resolver nada é espelhado, que

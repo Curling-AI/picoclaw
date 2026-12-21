@@ -266,7 +266,7 @@ func TestRestorePointLegacyBackend(t *testing.T) {
 		&legacyOnlyContentSessions{SessionStore: agent.Sessions},
 		unsupported,
 	} {
-		history, summary, readErr := readRestorePoint(backend, key)
+		history, _, summary, _, readErr := readRestorePoint(backend, key)
 		if readErr != nil || summary != "legacy summary" || len(history) != 1 ||
 			history[0].Content != "legacy history" {
 			t.Fatal("legacy restore fallback changed", history, summary, readErr)

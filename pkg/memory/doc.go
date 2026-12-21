@@ -36,7 +36,8 @@
 //     A .jsonl.public emptied in place, or a .meta.json removed or emptied,
 //     still breaks the view or the session.
 //   - A listing may show a stale meta until the next write or turn in that
-//     session (no TTL). A turn rereads the session's meta once at its start.
+//     session (no TTL). A turn rereads the session's meta at its start, and a
+//     hard abort rereads it again before it cuts.
 //   - JSONLBackend.RefreshSession (pkg/session) resolves aliases through the
 //     cached listing: an alias another pod added may resolve to another key
 //     until the listing refreshes.

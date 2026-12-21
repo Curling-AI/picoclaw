@@ -580,29 +580,15 @@ func TestMirrorDelivery_SkipsAClearedConversation(t *testing.T) {
 	}
 }
 
-// appendingProvider writes to the session while the summarizer waits on it, as
-// the next turn or a mirrored delivery would.
-type appendingProvider struct {
-	sessions session.SessionStore
-	key      string
-}
-
-func (p *appendingProvider) Chat(
-	context.Context, []providers.Message, []providers.ToolDefinition, string, map[string]any,
-) (*providers.LLMResponse, error) {
-	p.sessions.AddMessage(p.key, "assistant", "entrega durante o resumo")
-	return &providers.LLMResponse{Content: "resumo"}, nil
-}
-
-func (p *appendingProvider) GetDefaultModel() string { return "mock-model" }
-
 // Summarizing keeps the messages after the summarized prefix, including what was
 // written during the summary call; trimming to the old count would drop an
 // unsummarized one instead.
 func TestSummarizeSession_KeepsWhatWasWrittenDuringTheSummary(t *testing.T) {
 	al, sessions := newMirrorLoop(t)
 	agent := al.registry.GetDefaultAgent()
-	agent.Provider = &appendingProvider{sessions: sessions, key: mirrorChatSession}
+	agent.Provider = &duringSummaryProvider{during: func() {
+		sessions.AddMessage(mirrorChatSession, "assistant", "entrega durante o resumo")
+	}}
 	agent.KeepLastMessages = 4
 	sessions.SetHistory(mirrorChatSession, []providers.Message{
 		msg("user", "Q1"), msg("assistant", "A1"),
