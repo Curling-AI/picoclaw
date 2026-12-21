@@ -124,21 +124,27 @@ func (al *AgentLoop) mirrorBusyLocked(sessionKey string) bool {
 	return al.mirror.turns[sessionKey] > 0 || al.getActiveTurnState(sessionKey) != nil
 }
 
-// writeBetweenTurns runs write once no turn holds the session, and before the
-// next one starts. A stopped turn puts back the history it started from, so
-// nothing else may shorten that history while the turn runs.
-func (al *AgentLoop) writeBetweenTurns(sessionKey string, write func()) {
+// writeBetweenTurns runs write once no turn holds the session, before the next one: a stopped turn
+// writes back the history it started from. Past limit it gives up and reports false.
+func (al *AgentLoop) writeBetweenTurns(sessionKey string, limit time.Duration, write func()) bool {
 	stripe := al.mirror.stripe(sessionKey)
+	expired := time.NewTimer(limit)
+	defer expired.Stop()
 	for {
 		stripe.Lock()
 		released := al.releasedByTurn(sessionKey)
 		if released == nil {
 			defer stripe.Unlock()
 			write()
-			return
+			return true
 		}
 		stripe.Unlock()
-		<-released
+		select {
+		case <-released:
+		case <-expired.C:
+			al.mirror.stopAwaiting(sessionKey, released)
+			return false
+		}
 	}
 }
 
@@ -164,6 +170,14 @@ func (m *deliveryMirror) signalReleased(sessionKey string) {
 	defer m.mu.Unlock()
 	if released, ok := m.released[sessionKey]; ok {
 		close(released)
+		delete(m.released, sessionKey)
+	}
+}
+
+func (m *deliveryMirror) stopAwaiting(sessionKey string, released <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.released[sessionKey] == released {
 		delete(m.released, sessionKey)
 	}
 }

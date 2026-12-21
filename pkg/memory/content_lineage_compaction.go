@@ -148,7 +148,7 @@ func (s *JSONLStore) CommitHistoryCompaction(
 	dropped := len(plan.SummaryInputs)
 	planned := dropped + len(plan.Retained)
 	if uuid.Validate(plan.MutationID) != nil || planned > len(state.Rows) ||
-		!appended && planned < len(state.Rows) {
+		!appended && planned < len(state.Rows) || appended && planned != plan.BeforeEntries {
 		return ContentTransition{}, ErrContentStateChanged
 	}
 	// A single Skip can represent an unchanged suffix, never an arbitrary

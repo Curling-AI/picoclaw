@@ -21,9 +21,12 @@ func newContentCompactionLoop(t *testing.T) (*AgentLoop, *memory.JSONLStore, mem
 	return newContentCompactionLoopAt(t, t.TempDir())
 }
 
+// newContentCompactionLoopAt starts the session with contents, alternating user
+// and assistant, or with five equal messages.
 func newContentCompactionLoopAt(
 	t *testing.T,
 	dir string,
+	contents ...string,
 ) (*AgentLoop, *memory.JSONLStore, memory.ContentFrame, string) {
 	t.Helper()
 	al := newCMTestAgentLoop(testConfig(t))
@@ -36,10 +39,14 @@ func newContentCompactionLoopAt(
 	backend := session.NewJSONLBackend(store)
 	al.registry.GetDefaultAgent().Sessions = backend
 	at := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
-	for _, role := range []string{"user", "assistant", "user", "assistant", "user"} {
+	if len(contents) == 0 {
+		contents = []string{"same", "same", "same", "same", "same"}
+	}
+	for i, content := range contents {
+		role := map[bool]string{true: "user", false: "assistant"}[i%2 == 0]
 		if err = backend.AppendMessage(
 			key,
-			providers.Message{Role: role, Content: "same", CreatedAt: &at},
+			providers.Message{Role: role, Content: content, CreatedAt: &at},
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +147,9 @@ func TestContentLineageSummaryKeepsWhatWasAppendedDuringTheSummary(t *testing.T)
 	al, store, before, key := newContentCompactionLoop(t)
 	agent := al.registry.GetDefaultAgent()
 	agent.KeepLastMessages = 2
-	agent.Provider = &appendingProvider{sessions: agent.Sessions, key: key}
+	agent.Provider = &duringSummaryProvider{during: func() {
+		agent.Sessions.AddMessage(key, "assistant", "entrega durante o resumo")
+	}}
 	agent.Sessions.SetSummary(key, "resumo anterior")
 	events, closeEvents := subscribeRuntimeEventsForTest(t, al, 8, runtimeevents.KindAgentSessionSummarize)
 	defer closeEvents()

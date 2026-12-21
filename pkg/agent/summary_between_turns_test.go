@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -132,7 +133,7 @@ func TestNextTurnStartsAfterTheSummaryCommit(t *testing.T) {
 	al, _, _, key := newContentCompactionLoop(t)
 	agent := al.registry.GetDefaultAgent()
 	registered := make(chan *turnState)
-	al.writeBetweenTurns(key, func() {
+	al.writeBetweenTurns(key, time.Minute, func() {
 		go func() { registered <- startTurn(al, agent, key, "turn-next") }()
 		select {
 		case ts := <-registered:
@@ -150,7 +151,8 @@ func TestStoppedTurnKeepsASummaryAnotherProcessCommitted(t *testing.T) {
 	for _, hardAbort := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hardAbort=%t", hardAbort), func(t *testing.T) {
 			dir := t.TempDir()
-			al, store, before, key := newDistinctContentLoop(t, dir)
+			// Distinct texts: the stale cache must not pass for the compacted window.
+			al, store, before, key := newContentCompactionLoopAt(t, dir, "q1", "a1", "q2", "a2", "q3")
 			agent := al.registry.GetDefaultAgent()
 			other := newCMTestAgentLoop(testConfig(t))
 			t.Cleanup(other.Close)
@@ -193,36 +195,6 @@ func TestStoppedTurnKeepsASummaryAnotherProcessCommitted(t *testing.T) {
 			}
 		})
 	}
-}
-
-// newDistinctContentLoop is newContentCompactionLoopAt with distinct texts,
-// so a stale window cannot pass for the compacted one.
-func newDistinctContentLoop(t *testing.T, dir string) (*AgentLoop, *memory.JSONLStore, memory.ContentFrame, string) {
-	t.Helper()
-	al := newCMTestAgentLoop(testConfig(t))
-	t.Cleanup(al.Close)
-	store, err := memory.NewJSONLStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := "sk_v1_distinct_compaction"
-	backend := session.NewJSONLBackend(store)
-	al.registry.GetDefaultAgent().Sessions = backend
-	for i, content := range []string{"q1", "a1", "q2", "a2", "q3"} {
-		role := map[bool]string{true: "user", false: "assistant"}[i%2 == 0]
-		if err = backend.AppendMessage(key, providers.Message{Role: role, Content: content}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	observed, err := backend.ReadHistoryContentFrame(t.Context(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := backend.InitializeHistoryContentIdentity(t.Context(), key, observed.Observation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return al, store, frame, key
 }
 
 // summaryAfterCut lets another process's summary land right after the stop's
@@ -281,5 +253,198 @@ func TestStoppedTurnRestoresASessionThatLostItsContentIdentity(t *testing.T) {
 	}
 	if left := len(agent.Sessions.GetHistory(key)); left != 5 {
 		t.Fatal("stop left", left, "messages, want the 5 the turn started from")
+	}
+}
+
+// A session that stays busy, like one whose placeholder was never released,
+// drops the summary instead of holding it.
+func TestSummaryWaitGivesUpOnASessionThatStaysBusy(t *testing.T) {
+	al, _, _, key := newContentCompactionLoop(t)
+	al.activeTurnStates.Store(key, &turnState{turnID: makePendingTurnID(key, 1), phase: TurnPhaseSetup})
+	wrote := false
+	if al.writeBetweenTurns(key, 20*time.Millisecond, func() { wrote = true }) || wrote {
+		t.Fatal("the write ran while the session stayed busy")
+	}
+	if al.mirror.awaitsRelease(key) {
+		t.Fatal("the dropped wait still marks the session")
+	}
+}
+
+func TestContinueReleasesTheSessionWhenItsTurnFailsToStart(t *testing.T) {
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	if err := al.Steer(providers.Message{Role: "user", Content: "and then?"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents.Defaults.TurnProfile = config.TurnProfileConfig{
+		Enabled: true, History: config.TurnProfileBlock{Mode: config.TurnProfileModeCustom},
+	}
+	if _, err := al.Continue(t.Context(), "test-session", "test", "chat1"); err == nil {
+		t.Fatal("fixture: the turn started")
+	}
+	if al.getActiveTurnState("test-session") != nil {
+		t.Fatal("a turn that failed to start kept the session")
+	}
+}
+
+// Past its timeout a summary may be the truncated fallback of failed calls.
+func TestSummaryAfterItsTimeoutIsNotCommitted(t *testing.T) {
+	al, store, before, key := newContentCompactionLoop(t)
+	agent := al.registry.GetDefaultAgent()
+	agent.KeepLastMessages = 2
+	expired, cancel := context.WithCancel(context.Background())
+	agent.Provider = &duringSummaryProvider{during: cancel}
+	al.contextManager.(*legacyContextManager).summarizeSession(expired, agent, key, nil)
+	requireUncompacted(t, store, key, before)
+}
+
+// Without a content identity nothing else refuses a summary that waited while
+// the session was cleared or cut.
+func TestSummaryWithoutContentIdentityChecksTheSessionAfterItsWait(t *testing.T) {
+	for name, change := range map[string]func(*AgentLoop, session.SessionStore){
+		"cleared": func(al *AgentLoop, _ session.SessionStore) {
+			if err := al.contextManager.Clear(context.Background(), mirrorChatSession); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"cut": func(_ *AgentLoop, sessions session.SessionStore) {
+			sessions.SetHistory(mirrorChatSession, sessions.GetHistory(mirrorChatSession)[2:])
+		},
+		"summarized": func(_ *AgentLoop, sessions session.SessionStore) {
+			sessions.SetSummary(mirrorChatSession, "outro resumo")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			al, sessions := newMirrorLoop(t)
+			agent := al.registry.GetDefaultAgent()
+			agent.KeepLastMessages = 2
+			sessions.SetHistory(mirrorChatSession, []providers.Message{
+				msg("user", "Q1"), msg("assistant", "A1"), msg("user", "Q2"), msg("assistant", "A2"), msg("user", "Q3"),
+			})
+			var ts *turnState
+			agent.Provider = &duringSummaryProvider{during: func() {
+				ts = startTurn(al, agent, mirrorChatSession, "turn-a")
+			}}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				(&legacyContextManager{al: al}).summarizeSession(context.Background(), agent, mirrorChatSession, nil)
+			}()
+			waitFor(
+				t,
+				"the summary to wait for the turn",
+				func() bool { return al.mirror.awaitsRelease(mirrorChatSession) },
+			)
+			change(al, sessions)
+			want, wantSummary := sessions.GetHistory(mirrorChatSession), sessions.GetSummary(mirrorChatSession)
+			al.clearActiveTurn(ts)
+			<-done
+			if got := sessions.GetSummary(mirrorChatSession); got != wantSummary {
+				t.Fatal("a summary of a changed session was written", got)
+			}
+			if got := sessions.GetHistory(mirrorChatSession); !messageSlicesEquivalent(got, want) {
+				t.Fatal("the dropped summary still cut the session", len(got), len(want))
+			}
+		})
+	}
+}
+
+// startOtherProcess opens dir as a second process would, compacting at keep.
+func startOtherProcess(t *testing.T, dir string, keep int) (*AgentLoop, *AgentInstance, *memory.JSONLStore) {
+	t.Helper()
+	other := newCMTestAgentLoop(testConfig(t))
+	t.Cleanup(other.Close)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := other.registry.GetDefaultAgent()
+	agent.Sessions = session.NewJSONLBackend(store)
+	agent.KeepLastMessages = keep
+	return other, agent, store
+}
+
+// The other process kept none of the turn's restore point: the stop takes out
+// the turn's own message and nothing comes back.
+func TestStoppedTurnKeepsASummaryThatKeptNoneOfItsRestorePoint(t *testing.T) {
+	dir := t.TempDir()
+	al, store, _, key := newContentCompactionLoopAt(t, dir, "q1", "a1", "q2", "a2", "q3", "a3")
+	agent := al.registry.GetDefaultAgent()
+	ts := startTurn(al, agent, key, "turn-a")
+	defer al.clearActiveTurn(ts)
+	other, otherAgent, otherStore := startOtherProcess(t, dir, 1)
+	otherAgent.Provider = &duringSummaryProvider{during: func() {}}
+	other.contextManager.(*legacyContextManager).summarizeSession(context.Background(), otherAgent, key, nil)
+	confirmPendingCompaction(t, otherStore, key)
+	if kept, err := store.ReadHistoryContentFrame(t.Context(), key); err != nil || len(kept.Entries) != 1 {
+		t.Fatal("fixture: the summary should keep only the turn's prompt", kept.Entries, err)
+	}
+	if _, err := al.abortTurn(ts); err != nil {
+		t.Fatal("stop refused", err)
+	}
+	after, err := store.ReadHistoryContentFrame(t.Context(), key)
+	if err != nil || after.IdentityStatus != memory.ContentIdentityKnown || after.Summary != "resumo" ||
+		len(after.Entries) != 0 {
+		t.Fatal("the stop brought back what the summary covered", after, err)
+	}
+}
+
+// Cleared by another process while the turn ran: stopping it brings back
+// neither the old history nor the old summary.
+func TestStoppedTurnLeavesASessionClearedWhileItRan(t *testing.T) {
+	for _, writtenAfter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writtenAfter=%t", writtenAfter), func(t *testing.T) {
+			dir := t.TempDir()
+			al, store, _, key := newContentCompactionLoopAt(t, dir)
+			agent := al.registry.GetDefaultAgent()
+			agent.Sessions.SetSummary(key, "resumo anterior")
+			ts := startTurn(al, agent, key, "turn-a")
+			defer al.clearActiveTurn(ts)
+			other, otherAgent, _ := startOtherProcess(t, dir, 2)
+			if err := other.contextManager.Clear(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if writtenAfter {
+				otherAgent.Sessions.AddMessage(key, "user", "pergunta depois do clear")
+				want = 1
+			}
+			if _, err := al.abortTurn(ts); err != nil {
+				t.Fatal("stop refused", err)
+			}
+			after, err := store.ReadHistoryContentFrame(t.Context(), key)
+			if err != nil || after.Summary != "" || len(after.Entries) != want {
+				t.Fatal("the stop brought back the cleared conversation", after.Summary, after.Entries, err)
+			}
+		})
+	}
+}
+
+// appendOnFirstRead writes a message right after the first frame it serves, as
+// another writer would between a forced compression's read and its commit.
+type appendOnFirstRead struct {
+	*session.JSONLBackend
+	appended bool
+}
+
+func (s *appendOnFirstRead) ReadHistoryContentFrame(ctx context.Context, key string) (memory.ContentFrame, error) {
+	frame, err := s.JSONLBackend.ReadHistoryContentFrame(ctx, key)
+	if !s.appended {
+		s.appended = true
+		s.AddMessage(key, "user", "escrita durante o corte")
+	}
+	return frame, err
+}
+
+func TestForcedCompressionCountsWhatWasAppendedBeforeItsCommit(t *testing.T) {
+	al, _, _, key := newContentCompactionLoop(t)
+	agent := al.registry.GetDefaultAgent()
+	agent.Sessions = &appendOnFirstRead{JSONLBackend: agent.Sessions.(*session.JSONLBackend)}
+	result, ok, err := al.contextManager.(*legacyContextManager).forceCompressionContext(t.Context(), key, 0)
+	if err != nil || !ok {
+		t.Fatal("forced compression did not commit", err)
+	}
+	if left := len(agent.Sessions.GetHistory(key)); result.RemainingMessages != left {
+		t.Fatal("forced compression reports", result.RemainingMessages, "messages left, the session has", left)
 	}
 }

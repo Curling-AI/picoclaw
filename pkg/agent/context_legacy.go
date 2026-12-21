@@ -253,11 +253,13 @@ func (m *legacyContextManager) forceCompressionContext(
 		compressionNote = existingSummary + "\n\n" + compressionNote
 	}
 	var transition *memory.ContentTransition
+	remaining := len(keptHistory)
 	if view.frame != nil {
 		transition, err = view.commit(ctx, sessionKey, compressionNote, mid)
 		if err != nil {
 			return compressionResult{}, false, err
 		}
+		remaining = len(transition.Retained)
 	} else {
 		agent.Sessions.SetSummary(sessionKey, compressionNote)
 		// The unnegotiated path keeps its existing storage contract.
@@ -270,12 +272,12 @@ func (m *legacyContextManager) forceCompressionContext(
 	logger.WarnCF("agent", "Forced compression executed", map[string]any{
 		"session_key":  sessionKey,
 		"dropped_msgs": droppedCount,
-		"new_count":    len(keptHistory),
+		"new_count":    remaining,
 	})
 
 	return compressionResult{
 		DroppedMessages:   droppedCount,
-		RemainingMessages: len(keptHistory),
+		RemainingMessages: remaining,
 		ContentTransition: transition,
 	}, true, nil
 }
@@ -380,7 +382,17 @@ func (m *legacyContextManager) summarizeSession(
 	if finalSummary != "" {
 		var transition *memory.ContentTransition
 		elapsed := time.Since(started)
-		m.al.writeBetweenTurns(sessionKey, func() {
+		if view.frame != nil && ctx.Err() != nil {
+			// The calls ran out of time, and a summary they fell back to is truncated.
+			logger.WarnCF(
+				"agent",
+				"Summary dropped after its timeout",
+				map[string]any{"duration_ms": elapsed.Milliseconds()},
+			)
+			return
+		}
+		committed := false
+		waited := m.al.writeBetweenTurns(sessionKey, turnWaitLimit, func() {
 			if view.frame != nil {
 				// The wait for a running turn does not count against the timeout.
 				transition, err = view.commit(context.WithoutCancel(ctx), sessionKey, finalSummary, safeCut)
@@ -394,7 +406,15 @@ func (m *legacyContextManager) summarizeSession(
 					)
 					return
 				}
-				keepCount = len(transition.Retained)
+				keepCount, committed = len(transition.Retained), true
+				return
+			}
+			current := agent.Sessions.GetHistory(sessionKey)
+			// Without a content identity nothing refuses a stale summary: a /clear or
+			// a forced compression while it waited would lose messages.
+			if agent.Sessions.GetSummary(sessionKey) != summary || len(current) < len(history) ||
+				!messageSlicesEquivalent(current[:len(history)], history) {
+				logger.WarnCF("agent", "Summary dropped: the session changed while it waited", nil)
 				return
 			}
 			agent.Sessions.SetSummary(sessionKey, finalSummary)
@@ -403,15 +423,20 @@ func (m *legacyContextManager) summarizeSession(
 			// fim, e manter só as keepCount últimas descartaria, sem resumo, uma
 			// mensagem antiga para cada nova. (seucaranguejo fork — ver
 			// delivery_mirror.go)
-			if current := len(agent.Sessions.GetHistory(sessionKey)); current > len(history) {
-				keepCount = current - safeCut
-			}
+			keepCount = len(current) - safeCut
 			agent.Sessions.TruncateHistory(sessionKey, keepCount)
 			if err = agent.Sessions.Save(sessionKey); err != nil {
 				logger.WarnCF("agent", "Summary could not be saved", map[string]any{"error": err.Error()})
 			}
+			committed = true
 		})
-		if err != nil {
+		if !waited {
+			logger.WarnCF("agent", "Summary dropped: the session's turns did not end", map[string]any{
+				"session_key": sessionKey,
+				"wait_limit":  turnWaitLimit.String(),
+			})
+		}
+		if !committed {
 			return
 		}
 		m.al.emitEvent(
@@ -429,6 +454,9 @@ func (m *legacyContextManager) summarizeSession(
 }
 
 const (
+	// A summary that waits longer for the session's turns is dropped; the end
+	// of the turn that held it summarizes again.
+	turnWaitLimit    = 10 * time.Minute
 	summarizeTimeout = 120 * time.Second
 	// A detailed summary of a long conversation takes slower models close to
 	// two minutes; past the timeout the fork's work is thrown away. The model's

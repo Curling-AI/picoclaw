@@ -77,8 +77,9 @@ and unsupported backends retain the established legacy compaction behavior.
 
 A plan with `AllowAppended` excepts one change: messages appended at the end
 after its frame, such as the next turn written while the summary was made. The
-frame's refs must still be the exact start of the active window and the summary
-must still be `BeforeSummary`. The appended rows stay after the retained ones,
+plan must cover all `BeforeEntries` rows of its frame, those refs must still be
+the exact start of the active window, and the summary must still be
+`BeforeSummary`. The appended rows stay after the retained ones,
 and the transition starts at the token it replaced, not at the plan's. The
 legacy `ContextManager` always asks for it.
 
@@ -88,7 +89,11 @@ history it started from, which would undo the summary and leave the identity
 unavailable. A summary that another process commits, during a rolling deploy,
 can still land under a turn. Stopping that turn then cuts back to what the
 compaction kept of its restore point, matched by ref, and leaves the summary
-alone. Within the archive deadline that cut is refused, like any other rewrite.
+alone; after a `/clear`, a new content domain, it restores nothing. Within the
+archive deadline that cut is refused, like any other rewrite. A process from
+before this rule still writes its restore point back, so during the rollout a
+turn stopped there under a summary the new process committed costs the session
+its content identity.
 
 Summary, active window, refs and one pending transition are committed together
 through the existing OLD/NEW journal. A repeated mutation UUID with the same

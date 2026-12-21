@@ -15,7 +15,7 @@ func appendedPlan(frame ContentFrame) ContentCompactionPlan {
 	return ContentCompactionPlan{
 		MutationID: uuid.NewString(), DomainID: frame.DomainID, BeforeState: frame.StateToken,
 		SummaryInputs: refs[:2], Retained: refs[2:], Summary: "summary of the first two",
-		AllowAppended: true, BeforeSummary: frame.Summary,
+		AllowAppended: true, BeforeSummary: frame.Summary, BeforeEntries: len(frame.Entries),
 	}
 }
 
@@ -106,6 +106,21 @@ func TestContentCompactionAllowingAppendsRefusesAnyOtherChange(t *testing.T) {
 		},
 		"appends not allowed": func(_ *testing.T, _ *JSONLStore, _ string, plan *ContentCompactionPlan) {
 			plan.AllowAppended = false
+		},
+		"plan leaves out kept messages": func(_ *testing.T, _ *JSONLStore, _ string, plan *ContentCompactionPlan) {
+			plan.Retained = plan.Retained[:1]
+		},
+		"plan leaves out kept messages, which are removed": func(
+			t *testing.T, s *JSONLStore, key string, plan *ContentCompactionPlan,
+		) {
+			history, err := s.GetHistory(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.SetHistory(t.Context(), key, history[:3]); err != nil {
+				t.Fatal(err)
+			}
+			plan.Retained = plan.Retained[:1]
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

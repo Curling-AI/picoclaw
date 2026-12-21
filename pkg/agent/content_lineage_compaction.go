@@ -119,7 +119,7 @@ func (view contentCompactionView) commit(
 		BeforeState: view.frame.StateToken, Summary: summary,
 		SummaryInputs: refs[:cut], Retained: refs[cut:],
 		// The next turn may write while the summary is made; it covers the cut alone.
-		AllowAppended: true, BeforeSummary: view.summary,
+		AllowAppended: true, BeforeSummary: view.summary, BeforeEntries: len(refs),
 	})
 	if err != nil {
 		if transition.Version == 0 || !errors.Is(err, memory.ErrHistoryInputCommitted) {

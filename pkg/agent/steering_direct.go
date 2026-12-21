@@ -128,5 +128,7 @@ func (al *AgentLoop) continueSession(
 	}
 
 	result, err := al.runAgentLoopResult(ctx, agent, opts)
+	// runAgentLoop can fail before its turn takes the placeholder's place.
+	al.releaseSessionTurnState(sessionKey, placeholder)
 	return result, true, err
 }

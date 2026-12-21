@@ -387,6 +387,7 @@ type turnState struct {
 
 	restorePointHistory []providers.Message // nil until a reliable snapshot has been captured.
 	restorePointRefs    []memory.ContentRef // identity of each restorePointHistory message; nil when the session keeps none.
+	restorePointDomain  string              // content domain of restorePointRefs; empty when the session keeps none.
 	restorePointSummary string
 	persistedMessages   []providers.Message
 	// savedToolOutputs are the full outputs this turn saved; see
@@ -903,6 +904,10 @@ func (ts *turnState) captureRestorePoint(history []providers.Message, refs []mem
 	defer ts.mu.Unlock()
 	ts.restorePointHistory = append([]providers.Message{}, history...)
 	ts.restorePointRefs = refs
+	ts.restorePointDomain = ""
+	if len(refs) > 0 {
+		ts.restorePointDomain = refs[0].DomainID
+	}
 	ts.restorePointSummary = summary
 }
 
@@ -910,12 +915,12 @@ func (ts *turnState) captureRestorePoint(history []providers.Message, refs []mem
 // shortcut: a summary committed between this read and the cut costs the content identity; cut in the store if deploys hit it.
 func (ts *turnState) moveRestorePointPastCompaction(store session.SessionStore) {
 	ts.mu.RLock()
-	tracked := len(ts.restorePointRefs) > 0
+	domain := ts.restorePointDomain
 	ts.mu.RUnlock()
-	if !tracked {
+	if domain == "" {
 		return
 	}
-	_, current, _, err := readRestorePoint(store, ts.sessionKey)
+	history, current, _, err := readRestorePoint(store, ts.sessionKey)
 	if err != nil {
 		logger.WarnCF("agent", "Cannot check session restore point against its compactions", map[string]any{
 			"session_key": ts.sessionKey,
@@ -923,15 +928,25 @@ func (ts *turnState) moveRestorePointPastCompaction(store session.SessionStore) 
 		})
 		return
 	}
-	if len(current) == 0 {
-		return
+	if len(current) < len(history) {
+		return // The identity is gone: the stop puts back what the turn started from.
 	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if dropped := slices.Index(ts.restorePointRefs, current[0]); dropped > 0 {
-		ts.restorePointHistory = ts.restorePointHistory[dropped:]
-		ts.restorePointRefs = ts.restorePointRefs[dropped:]
+	if len(current) > 0 && current[0].DomainID != domain {
+		// Cleared and written to since the turn started: none of it is the turn's.
+		ts.restorePointHistory, ts.restorePointRefs = nil, nil
+		return
 	}
+	// A compaction that kept none of the restore point, or a /clear, leaves it empty.
+	dropped := len(ts.restorePointRefs)
+	if len(current) > 0 {
+		if at := slices.Index(ts.restorePointRefs, current[0]); at >= 0 {
+			dropped = at
+		}
+	}
+	ts.restorePointHistory = ts.restorePointHistory[dropped:]
+	ts.restorePointRefs = ts.restorePointRefs[dropped:]
 }
 
 func (ts *turnState) recordPersistedMessage(msg providers.Message) {
@@ -1043,15 +1058,15 @@ func (ts *turnState) restoreSession(agent *AgentInstance) (bool, error) {
 	}
 	history := append([]providers.Message(nil), ts.restorePointHistory...)
 	summary := ts.restorePointSummary
-	tracked := len(ts.restorePointRefs) > 0
+	tracked := ts.restorePointDomain != ""
 	ts.mu.RUnlock()
 
 	err := ts.replaceHistory(agent.Sessions, history)
 	if err != nil && !errors.Is(err, memory.ErrHistoryInputCommitted) {
 		return false, err
 	}
-	// With a content identity only a compaction changes the summary, together
-	// with the history it covers: an older one would lose what it summarized.
+	// With a content identity the summary changes only with the history it
+	// covers, by a compaction or a /clear the restore point has moved past.
 	if !tracked {
 		agent.Sessions.SetSummary(ts.sessionKey, summary)
 	}
