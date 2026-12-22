@@ -162,6 +162,7 @@ type tierTurn struct {
 	media      []string            // more attachments, after the image
 	loadImage  bool                // the load_image tool is on
 	noDelegate bool                // agents.defaults.media_delegation is off
+	voiceNote  bool                // an .ogg goes too, as a media-store ref
 	window     int                 // agents.defaults.context_window; 0 keeps the default
 }
 
@@ -227,6 +228,21 @@ func runTextTierTurn(t *testing.T, provider *scriptedTierProvider, turn tierTurn
 		t.Fatalf("Store: %v", err)
 	}
 
+	voiceRef := ""
+	if turn.voiceNote {
+		oggPath := filepath.Join(workspace, "voice.ogg")
+		if err = os.WriteFile(oggPath, []byte("OggS\x00\x02"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if voiceRef, err = store.Store(
+			oggPath,
+			media.MediaMeta{ContentType: "audio/ogg"},
+			"test:tier-image",
+		); err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+	}
+
 	attachment := ref
 	switch {
 	case turn.textOnly:
@@ -240,6 +256,9 @@ func runTextTierTurn(t *testing.T, provider *scriptedTierProvider, turn tierTurn
 		media = append(media, attachment)
 	}
 	media = append(media, turn.media...)
+	if voiceRef != "" {
+		media = append(media, voiceRef)
+	}
 
 	sessionKey := "agent:main:telegram:direct:user1"
 	if turn.sessionKey != "" {
@@ -625,6 +644,14 @@ func TestImageTurn_ModelThatReadsImagesGetsThemRaw(t *testing.T) {
 			noTier: true, vision: []string{"main-model"},
 			sessionKey: CronModelSessionPrefix + "job1",
 		}, "main-model", false},
+		// The attached file reaches the call as an [audio:/path] tag, as it does
+		// without the list: only inline audio keeps the image off the model.
+		{
+			"image plus an attached voice note",
+			tierTurn{tier: "sighted", vision: sighted, voiceNote: true},
+			"sighted-tier",
+			true,
+		},
 		{
 			"image plus inline audio",
 			tierTurn{tier: "sighted", vision: sighted, media: []string{"data:audio/ogg;base64,AAAA"}},
@@ -661,6 +688,9 @@ func TestImageTurn_ModelThatReadsImagesGetsThemRaw(t *testing.T) {
 				}
 			}
 			last := calls[len(calls)-1]
+			if tc.turn.voiceNote && !strings.Contains(last.content, "[audio:") {
+				t.Fatalf("%s: answering call lost the voice note's path tag", name)
+			}
 			described := strings.Contains(last.content, description)
 			if tc.direct != (last.media && !described) {
 				t.Fatalf("%s: answering call media=%v described=%v, want the image raw=%v",
