@@ -132,18 +132,38 @@ func requireSessionKept(t *testing.T, s *JSONLStore, dir, key string, lines ...s
 	}
 }
 
-// An owner's delete proves the lock once before its removals. Check 1 is the
-// delete's recovery of a pending journal.
+// An owner's delete proves the lock before its before-delete hook and again
+// before its removals. Check 1 is the delete's recovery of a pending journal.
 func TestLostLockStopsAnOwnersDelete(t *testing.T) {
 	t.Run("files", func(t *testing.T) {
 		dir := t.TempDir()
 		key := "agent:main:direct:lost-delete"
 		a := openTwoStore(t, dir)
 		addTwoStore(t, a, key, "one", "two")
+		a.SetBeforeDelete(func(string) error {
+			t.Error("the lost delete ran the before-delete hook")
+			return nil
+		})
 		checks := failSessionLockCheck(t, a, 2)
 
 		if err := a.DeleteSession(t.Context(), key); !errors.Is(err, ErrSessionLockLost) || *checks != 2 {
 			t.Fatalf("DeleteSession = %v after %d Checks, want ErrSessionLockLost at the second", err, *checks)
+		}
+		requireSessionKept(t, a, dir, key, "one", "two")
+	})
+	t.Run("files-after-the-hook", func(t *testing.T) {
+		dir := t.TempDir()
+		key := "agent:main:direct:lost-delete-after-hook"
+		a := openTwoStore(t, dir)
+		addTwoStore(t, a, key, "one", "two")
+		hooked := 0
+		a.SetBeforeDelete(func(string) error { hooked++; return nil })
+		checks := failSessionLockCheck(t, a, 3)
+
+		err := a.DeleteSession(t.Context(), key)
+		if !errors.Is(err, ErrSessionLockLost) || *checks != 3 || hooked != 1 {
+			t.Fatalf("DeleteSession = %v after %d Checks and %d hooks, want ErrSessionLockLost at the third, after one",
+				err, *checks, hooked)
 		}
 		requireSessionKept(t, a, dir, key, "one", "two")
 	})
@@ -165,8 +185,8 @@ func TestLostLockStopsAnOwnersDelete(t *testing.T) {
 }
 
 // A deletion intent proves the lock after its validation, before any unlink.
-// Checks 1 to 3 are the delete's recovery, the intent's creation and the
-// recovery that applies it.
+// Checks 1 to 4 are the delete's recovery, the proof before the before-delete
+// hook, the intent's creation and the recovery that applies it.
 func TestLostLockStopsADeletionIntent(t *testing.T) {
 	dir := t.TempDir()
 	key := "agent:main:direct:lost-intent"
@@ -174,10 +194,10 @@ func TestLostLockStopsADeletionIntent(t *testing.T) {
 	projector := &publicCleanupFixture{}
 	a.SetPublicHistoryProjector(projector)
 	addTwoStore(t, a, key, "one", "two")
-	checks := failSessionLockCheck(t, a, 4)
+	checks := failSessionLockCheck(t, a, 5)
 
-	if err := a.DeleteSession(t.Context(), key); !errors.Is(err, ErrSessionLockLost) || *checks != 4 {
-		t.Fatalf("DeleteSession = %v after %d Checks, want ErrSessionLockLost at the fourth", err, *checks)
+	if err := a.DeleteSession(t.Context(), key); !errors.Is(err, ErrSessionLockLost) || *checks != 5 {
+		t.Fatalf("DeleteSession = %v after %d Checks, want ErrSessionLockLost at the fifth", err, *checks)
 	}
 	requireSessionKept(t, a, dir, key, "one", "two")
 	if !twoStoreExists(a.historyRecoveryPath(key)) || len(projector.called) != 0 {

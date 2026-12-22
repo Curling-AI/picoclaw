@@ -170,7 +170,7 @@ func (p *Pipeline) keepWatchedReply(turnCtx context.Context, ts *turnState, exec
 	msg := assistantReply(exec, content)
 	exec.messages = append(exec.messages, msg)
 	if !ts.opts.NoHistory {
-		p.persistAssistantReply(turnCtx, ts, msg)
+		ts.persistTurnMessage(turnCtx, p.al, msg)
 	}
 }
 
