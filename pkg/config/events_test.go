@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -117,5 +118,23 @@ func TestLoadConfigDecisionModelFromEnv(t *testing.T) {
 	}
 	if cfg.Agents.Defaults.DecisionModel != "typesafe-ai/jev-1.14.0" {
 		t.Errorf("DecisionModel = %q, want the env value", cfg.Agents.Defaults.DecisionModel)
+	}
+}
+
+// The models that read images go by env too, for the same reason.
+// (seucaranguejo fork)
+func TestLoadConfigVisionModelsFromEnv(t *testing.T) {
+	t.Setenv("PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS", "grok-4.5, gemini-4-argon")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"version": 3}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if got := cfg.Agents.Defaults.VisionModels; !slices.Equal(got, []string{"grok-4.5", "gemini-4-argon"}) {
+		t.Errorf("VisionModels = %q, want the env list", got)
 	}
 }

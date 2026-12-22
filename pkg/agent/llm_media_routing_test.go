@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -75,6 +76,81 @@ func TestMessagesContainCurrentTurnMediaTurn_DocumentsDoNotRoute(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := messagesContainCurrentTurnMediaTurn(tc.msgs); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Only a turn whose loaded media is all images goes raw to a model that reads
+// them: audio and video still need the vision model. (seucaranguejo fork)
+func TestImagesOnlyMedia(t *testing.T) {
+	img := "data:image/png;base64,AAAA"
+	cases := []struct {
+		name string
+		msgs []providers.Message
+		want bool
+	}{
+		{"user image", []providers.Message{{Role: "user", Media: []string{img}}}, true},
+		{"tool image follow-up", []providers.Message{
+			{Role: "tool", Content: "Image loaded: print.png"},
+			{Role: "user", Content: toolImageFollowUpPlaceholder, Media: []string{img}},
+		}, true},
+		{"image plus document", []providers.Message{
+			{Role: "user", Media: []string{"/ws/uploads/doc.docx", img}},
+		}, true},
+		{"image plus audio", []providers.Message{
+			{Role: "user", Media: []string{img, "data:audio/ogg;base64,AAAA"}},
+		}, false},
+		{"image plus an audio URL left in media", []providers.Message{
+			{Role: "user", Media: []string{img, "https://cdn.example/nota-de-voz.ogg"}},
+		}, false},
+		// resolveMediaRefs turned the attached file into a path tag, as it does
+		// without VisionModels.
+		{"image plus an attached audio file", []providers.Message{
+			{Role: "user", Content: "ouça [audio:/ws/uploads/nota-de-voz.ogg]", Media: []string{img}},
+		}, true},
+		{"video", []providers.Message{{Role: "user", Media: []string{"data:video/mp4;base64,AAAA"}}}, false},
+		{"path tag only", []providers.Message{userPromptMessage("veja [image:/ws/uploads/print.png]", nil)}, false},
+		{"no media", []providers.Message{{Role: "user", Content: "oi"}}, false},
+	}
+	for _, tc := range cases {
+		if got := imagesOnlyMedia(tc.msgs); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// On a call with raw images, a format error counts as their refusal, even one
+// read as about the context; transient, auth and billing errors keep their
+// own handling. (seucaranguejo fork)
+func TestIsRawImageRefusal(t *testing.T) {
+	apiErr := func(status, body string) error {
+		return errors.New("API request failed:\n  Status: " + status + "\n  Body:   " + body)
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"format error in any wording", apiErr("400", "Could not process image"), true},
+		{"413 read as context", apiErr("413", `{"error":{"message":"Request Entity Too Large"}}`), true},
+		{
+			"BytePlus InvalidParameter",
+			apiErr("400", `{"error":{"code":"InvalidParameter","message":"The image size exceeds the limit."}}`),
+			true,
+		},
+		{"no eyes", errors.New("model does not support image input"), true},
+		{"unauthorized", apiErr("401", "invalid api key"), false},
+		{"forbidden", apiErr("403", "forbidden"), false},
+		{"out of credit", apiErr("429", `{"error":{"code":"insufficient_balance"}}`), false},
+		{"rate limit", apiErr("429", "slow down"), false},
+		{"server error", apiErr("500", "oops"), false},
+		{"transient 400", apiErr("400", "upstream timed out"), false},
+		{"not found", apiErr("404", "model not found"), false},
+		{"plain 422", apiErr("422", "unprocessable entity"), false},
+	}
+	for _, tc := range cases {
+		if got := isRawImageRefusal(tc.err); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}

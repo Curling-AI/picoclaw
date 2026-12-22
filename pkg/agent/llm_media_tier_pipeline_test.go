@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 // End-to-end checks of a tiered agent with image delegation, through
@@ -55,10 +58,13 @@ type scriptedTierProvider struct {
 	visionErrs      []error
 	visionResp      string
 	tierContextErrs int
-	visionCallErr   error // returned by every full (non-delegation) call to the vision model
-	window          int   // when set, text-tier rejects calls estimated above it
-	imageErr        error // returned by every turn call that carries an image
-	toolRounds      int   // turn calls answered with a tool call before the answer
+	visionCallErr   error  // returned by every full (non-delegation) call to the vision model
+	window          int    // when set, text-tier rejects calls estimated above it
+	imageErr        error  // returned by every turn call that carries an image
+	acceptedImage   string // an image imageErr spares: the call carries another one or none
+	toolRounds      int    // turn calls answered with a tool call before the answer
+	tool            string // the tool those calls ask for; empty is read_file
+	missing         string // the model the gateway no longer has (404 model_not_found)
 	calls           []scriptedCall
 }
 
@@ -93,14 +99,22 @@ func (p *scriptedTierProvider) Chat(
 			return nil, err
 		}
 		return &providers.LLMResponse{Content: p.visionResp}, nil
+	case model == p.missing:
+		return nil, &common.HTTPError{StatusCode: 404, ErrorCode: "model_not_found", FallbackTier: "flash"}
 	case model == "vision-model" && p.visionCallErr != nil:
 		return nil, p.visionCallErr
-	case p.imageErr != nil && call.media:
+	case p.imageErr != nil && slices.ContainsFunc(messages, func(m providers.Message) bool {
+		return slices.ContainsFunc(m.Media, func(ref string) bool { return ref != p.acceptedImage })
+	}):
 		return nil, p.imageErr
 	case p.toolRounds > 0:
 		p.toolRounds--
+		tool := p.tool
+		if tool == "" {
+			tool = "read_file"
+		}
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
-			ID: fmt.Sprintf("call-%d", len(p.calls)), Name: "read_file", Arguments: map[string]any{"path": "chart.png"},
+			ID: fmt.Sprintf("call-%d", len(p.calls)), Name: tool, Arguments: map[string]any{"path": "chart.png"},
 		}}}, nil
 	case model == "text-tier" && call.media:
 		return nil, errors.New("API request failed: Status: 400 Body: text-tier does not support image input")
@@ -146,6 +160,14 @@ type tierTurn struct {
 	history    []providers.Message // earlier turns of the session
 	maxRetries int                 // agents.defaults.max_llm_retries; 0 keeps the default
 	noTier     bool                // the user picked no tier
+	tier       string              // the tier the user picked; empty is "text"
+	vision     []string            // agents.defaults' VisionModels
+	fallbacks  []string            // the main model's fallbacks
+	sessionKey string              // empty is a direct chat
+	media      []string            // more attachments, after the image
+	loadImage  bool                // the load_image tool is on
+	noDelegate bool                // agents.defaults.media_delegation is off
+	voiceNote  bool                // an .ogg goes too, as a media-store ref
 	window     int                 // agents.defaults.context_window; 0 keeps the default
 }
 
@@ -160,18 +182,24 @@ func runTextTierTurn(t *testing.T, provider *scriptedTierProvider, turn tierTurn
 				Workspace:         workspace,
 				ModelName:         "main-model",
 				ImageModel:        "vision-model",
-				MediaDelegation:   true,
+				MediaDelegation:   !turn.noDelegate,
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 				MaxLLMRetries:     turn.maxRetries,
 				ContextWindow:     turn.window,
-				ModelTiers:        map[string]string{"flash": "main-model", "text": "text-tier"},
+				ModelFallbacks:    turn.fallbacks,
+				VisionModels:      turn.vision,
+				ModelTiers: map[string]string{
+					"flash": "main-model", "text": "text-tier", "sighted": "sighted-tier",
+				},
 			},
 		},
+		Tools: config.ToolsConfig{LoadImage: config.ToolConfig{Enabled: turn.loadImage}},
 		ModelList: []*config.ModelConfig{
 			{ModelName: "main-model", Model: "openai/main-model"},
 			{ModelName: "vision-model", Model: "openai/vision-model"},
 			{ModelName: "text-tier", Model: "openai/text-tier"},
+			{ModelName: "sighted-tier", Model: "openai/sighted-tier"},
 		},
 	}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
@@ -205,21 +233,51 @@ func runTextTierTurn(t *testing.T, provider *scriptedTierProvider, turn tierTurn
 		t.Fatalf("Store: %v", err)
 	}
 
-	media := []string{ref}
+	voiceRef := ""
+	if turn.voiceNote {
+		oggPath := filepath.Join(workspace, "voice.ogg")
+		if err = os.WriteFile(oggPath, []byte("OggS\x00\x02"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if voiceRef, err = store.Store(
+			oggPath,
+			media.MediaMeta{ContentType: "audio/ogg"},
+			"test:tier-image",
+		); err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+	}
+
+	attachment := ref
 	switch {
 	case turn.textOnly:
-		media = nil
+		attachment = ""
 	case turn.inline:
 		// Some channels hand the image over already inline.
-		media = []string{testImageDataURL}
+		attachment = testImageDataURL
+	}
+	media := make([]string, 0, 1+len(turn.media))
+	if attachment != "" {
+		media = append(media, attachment)
+	}
+	media = append(media, turn.media...)
+	if voiceRef != "" {
+		media = append(media, voiceRef)
 	}
 
 	sessionKey := "agent:main:telegram:direct:user1"
+	if turn.sessionKey != "" {
+		sessionKey = turn.sessionKey
+	}
 	if len(turn.history) > 0 {
 		agent.Sessions.SetHistory(sessionKey, turn.history)
 	}
 	if !turn.noTier {
-		al.SetPendingModelTier(sessionKey, "text")
+		tier := turn.tier
+		if tier == "" {
+			tier = "text"
+		}
+		al.SetPendingModelTier(sessionKey, tier)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), responseTimeout)
 	defer cancel()
@@ -548,5 +606,388 @@ func TestImageTurn_InvalidOlderInlineImageIsRefusedOncePerTurn(t *testing.T) {
 	}
 	if last := calls[len(calls)-1]; !strings.Contains(last.content, unreadableImageNote) {
 		t.Fatal("the answering call lost the note that stands in for the older image")
+	}
+}
+
+// A model VisionModels names, with every fallback, gets the image itself: no
+// description from the vision model, no swap to it. Anything else keeps the
+// description. (seucaranguejo fork)
+func TestImageTurn_ModelThatReadsImagesGetsThemRaw(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	sighted := []string{"sighted-tier"}
+	cases := []struct {
+		name     string
+		turn     tierTurn
+		answerer string
+		direct   bool
+	}{
+		{"picked tier listed", tierTurn{tier: "sighted", vision: sighted}, "sighted-tier", true},
+		{"main model listed, no tier", tierTurn{noTier: true, vision: []string{"main-model"}}, "main-model", true},
+		{
+			"main model and its fallback listed",
+			tierTurn{noTier: true, vision: []string{"main-model", "text-tier"}, fallbacks: []string{"text-tier"}},
+			"main-model", true,
+		},
+		{
+			"image from load_image",
+			tierTurn{tier: "sighted", vision: sighted, textOnly: true, loadImage: true},
+			"sighted-tier", true,
+		},
+		{"picked tier not listed", tierTurn{tier: "sighted", vision: []string{"text-tier"}}, "sighted-tier", false},
+		{
+			"only the main model listed",
+			tierTurn{tier: "sighted", vision: []string{"main-model"}},
+			"sighted-tier",
+			false,
+		},
+		{
+			"fallback not listed",
+			tierTurn{noTier: true, vision: []string{"main-model"}, fallbacks: []string{"text-tier"}},
+			"main-model", false,
+		},
+		{"cron model turn", tierTurn{
+			noTier: true, vision: []string{"main-model"},
+			sessionKey: CronModelSessionPrefix + "job1",
+		}, "main-model", false},
+		// The attached file reaches the call as an [audio:/path] tag, as it does
+		// without the list: only inline audio keeps the image off the model.
+		{
+			"image plus an attached voice note",
+			tierTurn{tier: "sighted", vision: sighted, voiceNote: true},
+			"sighted-tier",
+			true,
+		},
+		{
+			"image plus inline audio",
+			tierTurn{tier: "sighted", vision: sighted, media: []string{"data:audio/ogg;base64,AAAA"}},
+			"sighted-tier", false,
+		},
+		{"no env", tierTurn{tier: "sighted"}, "sighted-tier", false},
+	}
+	for _, tc := range cases {
+		for _, inline := range []bool{false, true} {
+			name := fmt.Sprintf("%s (inline=%v)", tc.name, inline)
+			tc.turn.inline = inline
+			provider := &scriptedTierProvider{visionResp: description}
+			if tc.turn.loadImage {
+				provider.tool, provider.toolRounds = "load_image", 1
+			}
+			resp, err := runTextTierTurn(t, provider, tc.turn)
+			if err != nil {
+				t.Fatalf("%s: processMessage: %v", name, err)
+			}
+			if resp != "answered by "+tc.answerer {
+				t.Fatalf("%s: response = %q, want %s to answer", name, resp, tc.answerer)
+			}
+			wantDelegations := 1
+			if tc.direct {
+				wantDelegations = 0
+			}
+			if n := provider.delegationCalls(); n != wantDelegations {
+				t.Fatalf("%s: vision sub-calls = %d, want %d", name, n, wantDelegations)
+			}
+			calls := provider.turnCalls()
+			for i, c := range calls {
+				if c.model != tc.answerer {
+					t.Fatalf("%s: call %d on %q, want %s", name, i, c.model, tc.answerer)
+				}
+			}
+			last := calls[len(calls)-1]
+			if tc.turn.voiceNote && !strings.Contains(last.content, "[audio:") {
+				t.Fatalf("%s: answering call lost the voice note's path tag", name)
+			}
+			described := strings.Contains(last.content, description)
+			if tc.direct != (last.media && !described) {
+				t.Fatalf("%s: answering call media=%v described=%v, want the image raw=%v",
+					name, last.media, described, tc.direct)
+			}
+		}
+	}
+}
+
+// A model declared to read images that refuses them, for having no eyes or
+// for the image's size, dimensions or format, gets the same call again with
+// the vision model's description. (seucaranguejo fork)
+func TestImageTurn_DeclaredModelThatRefusesImagesGetsTheDescription(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	textTier := []string{"text-tier"}
+	for _, refusal := range []error{
+		nil, // text-tier's own "does not support image input"
+		errors.New("API request failed:\n  Status: 413\n  Body:   {\"error\":{\"message\":\"Request Entity Too Large\"}}"),
+		errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":" +
+			"\"messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 7032940 bytes > 5242880 bytes\"}}"),
+		errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":" +
+			"\"messages.0.content.1.image: image dimensions exceed max allowed size: 8000 pixels\"}}"),
+		errVisionUnsupportedFormat,
+		// A wording no list here knows: a client error on a call with raw images.
+		errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":\"Could not process image\"}}"),
+		// Wordings that read as an invalid image: the vision model may still decode it.
+		errUnsupportedImageData,
+		errInvalidBase64Image,
+	} {
+		provider := &scriptedTierProvider{visionResp: description, imageErr: refusal}
+		resp, err := runTextTierTurn(t, provider, tierTurn{vision: textTier})
+		if err != nil {
+			t.Fatalf("%v: processMessage: %v", refusal, err)
+		}
+		if resp != "answered by text-tier" {
+			t.Fatalf("%v: response = %q, want the picked tier to answer", refusal, resp)
+		}
+		calls := provider.turnCalls()
+		if len(calls) < 2 || !calls[0].media {
+			t.Fatalf("%v: turn calls = %+v, want the first one to carry the image", refusal, calls)
+		}
+		for i, c := range calls[1:] {
+			if c.model != "text-tier" || c.media || !strings.Contains(c.content, description) ||
+				strings.Contains(c.content, imageNotSeenNote) || strings.Contains(c.content, unreadableImageNote) {
+				t.Fatalf("%v: call %d on %q with media=%v, want text-tier with the description, no image and no note",
+					refusal, i+1, c.model, c.media)
+			}
+		}
+		if n := provider.delegationCalls(); n != 1 {
+			t.Fatalf("%v: vision sub-calls = %d, want 1", refusal, n)
+		}
+	}
+
+	// The vision model refuses the image as invalid too: the turn answers with
+	// the unreadable-image note, as it does without the list.
+	for name, vision := range map[string][]string{"without the list": nil, "listed": textTier} {
+		provider := &scriptedTierProvider{
+			visionErrs: []error{errUnsupportedImageData},
+			imageErr:   errUnsupportedImageData,
+		}
+		resp, err := runTextTierTurn(t, provider, tierTurn{vision: vision})
+		if err != nil {
+			t.Fatalf("%s, invalid for the vision model too: processMessage: %v", name, err)
+		}
+		calls := provider.turnCalls()
+		last := calls[len(calls)-1]
+		if resp != "answered by text-tier" || last.media || !strings.Contains(last.content, unreadableImageNote) {
+			t.Fatalf("%s, invalid for the vision model too: response = %q, last call media=%v, want text-tier "+
+				"answering with the unreadable-image note", name, resp, last.media)
+		}
+		if n := provider.delegationCalls(); n != 1 {
+			t.Fatalf("%s, invalid for the vision model too: vision sub-calls = %d, want 1", name, n)
+		}
+	}
+
+	// The rest of the turn too: an image load_image brings after the refusal
+	// gets its own description instead of going raw to the model that refused.
+	provider := &scriptedTierProvider{
+		visionResp: description,
+		imageErr:   errors.New("API request failed: Status: 400 Body: text-tier does not support image input"),
+		tool:       "load_image",
+		toolRounds: 1,
+	}
+	if _, err := runTextTierTurn(t, provider, tierTurn{inline: true, loadImage: true, vision: textTier}); err != nil {
+		t.Fatalf("processMessage after load_image: %v", err)
+	}
+	for i, c := range provider.turnCalls()[1:] {
+		if c.media {
+			t.Fatalf("call %d after the refusal carries an image raw, want its description", i+1)
+		}
+	}
+	if n := provider.delegationCalls(); n != 2 {
+		t.Fatalf("vision sub-calls = %d, want 2: the user's image and the loaded one", n)
+	}
+
+	// The same image inline in the history: its copy there is settled by the
+	// description too, so the model that refused does not get it again.
+	provider = &scriptedTierProvider{visionResp: description}
+	if _, err := runTextTierTurn(t, provider, tierTurn{inline: true, vision: textTier, history: []providers.Message{
+		{Role: "user", Content: "look at this", Media: []string{testImageDataURL}},
+		{Role: "assistant", Content: "a chart"},
+	}}); err != nil {
+		t.Fatalf("processMessage with the image in the history: %v", err)
+	}
+	for i, c := range provider.turnCalls()[1:] {
+		if c.media || strings.Contains(c.content, imageNotSeenNote) {
+			t.Fatalf("call %d after the refusal: history's copy raw=%v, left out unseen=%v, want it described",
+				i+1, c.media, strings.Contains(c.content, imageNotSeenNote))
+		}
+	}
+}
+
+// A declared model refused the image and no description came: the call goes
+// to the vision model with the image, as it would without the list.
+// (seucaranguejo fork)
+func TestImageTurn_DeclaredModelRefusalWithoutADescriptionGoesToTheVisionModel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		turn       tierTurn
+		visionErrs []error
+	}{
+		"vision upstream down": {tierTurn{vision: []string{"text-tier"}}, []error{errVisionUnavailable}},
+		"delegation off":       {tierTurn{vision: []string{"text-tier"}, noDelegate: true}, nil},
+	} {
+		provider := &scriptedTierProvider{visionErrs: tc.visionErrs}
+		resp, err := runTextTierTurn(t, provider, tc.turn)
+		if err != nil {
+			t.Fatalf("%s: processMessage: %v", name, err)
+		}
+		if resp != "answered by vision-model" {
+			t.Fatalf("%s: response = %q, want the vision model to answer", name, resp)
+		}
+		calls := provider.turnCalls()
+		if last := calls[len(calls)-1]; last.model != "vision-model" || !last.media {
+			t.Fatalf("%s: answering call on %q with media=%v, want the vision model with the image",
+				name, last.model, last.media)
+		}
+	}
+}
+
+// The picked model is gone and the call falls back to the flash: the raw image
+// reaches it only if the list names it too. (seucaranguejo fork)
+func TestImageTurn_RemovedDeclaredModelFallsBackThroughTheList(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	history := []providers.Message{
+		{Role: "user", Content: "look at this", Media: []string{testImageDataURL}},
+		{Role: "assistant", Content: "a chart"},
+	}
+	for name, tc := range map[string]struct {
+		vision  []string
+		history bool // the same image inline in the history too
+		direct  bool
+	}{
+		"flash not listed":                   {[]string{"sighted-tier"}, false, false},
+		"flash not listed, image in history": {[]string{"sighted-tier"}, true, false},
+		"flash listed":                       {[]string{"sighted-tier", "main-model"}, false, true},
+	} {
+		turn := tierTurn{tier: "sighted", vision: tc.vision}
+		if tc.history {
+			turn.inline, turn.history = true, history
+		}
+		provider := &scriptedTierProvider{visionResp: description, missing: "sighted-tier"}
+		resp, err := runTextTierTurn(t, provider, turn)
+		if err != nil {
+			t.Fatalf("%s: processMessage: %v", name, err)
+		}
+		if resp != "answered by main-model" {
+			t.Fatalf("%s: response = %q, want the flash to answer", name, resp)
+		}
+		calls := provider.turnCalls()
+		last := calls[len(calls)-1]
+		described := strings.Contains(last.content, description)
+		if last.media != tc.direct || described == tc.direct {
+			t.Fatalf(
+				"%s: flash call media=%v described=%v, want the image raw=%v",
+				name,
+				last.media,
+				described,
+				tc.direct,
+			)
+		}
+	}
+}
+
+// The vision model rejected the delegation and the call stays on the model that
+// refused the images: it goes on as it would without the list, with no extra
+// call that sends them raw again. (seucaranguejo fork)
+func TestImageTurn_DeclaredModelRefusalOnTheSameModelCostsNoExtraCall(t *testing.T) {
+	calls := map[bool]int{}
+	for _, listed := range []bool{false, true} {
+		turn := tierTurn{}
+		if listed {
+			turn.vision = []string{"text-tier"}
+		}
+		provider := &scriptedTierProvider{visionErrs: []error{errVisionInvalidArgument}}
+		resp, err := runTextTierTurn(t, provider, turn)
+		if err != nil {
+			t.Fatalf("listed=%v: processMessage: %v", listed, err)
+		}
+		if resp != "answered by text-tier" {
+			t.Fatalf("listed=%v: response = %q, want the picked tier to answer", listed, resp)
+		}
+		calls[listed] = len(provider.turnCalls())
+	}
+	if calls[true] != calls[false] {
+		t.Fatalf("turn calls = %d with the list, %d without it, want the same", calls[true], calls[false])
+	}
+}
+
+// A declared model refuses the raw image with an error the loop reads as about
+// the context: a 413 on a session near its window, or BytePlus's
+// InvalidParameter. The turn answers as it does without the list.
+// (seucaranguejo fork)
+func TestImageTurn_DeclaredModelRefusalReadAsContextGetsTheDescription(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	probe := &scriptedTierProvider{visionResp: description}
+	if _, err := runTextTierTurn(t, probe, tierTurn{vision: []string{"text-tier"}, window: 1_000_000}); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	// Fits the nominal window, past the refusal window isSizeRefusal reads.
+	nearWindow := probe.turnCalls()[0].tokens + 200
+	for name, tc := range map[string]struct {
+		refusal error
+		window  int
+	}{
+		"413 near the window": {
+			errors.New("API request failed:\n  Status: 413\n  Body:   {\"error\":{\"message\":\"Request Entity Too Large\"}}"),
+			nearWindow,
+		},
+		"BytePlus InvalidParameter": {
+			errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"code\":\"InvalidParameter\"," +
+				"\"message\":\"The image size exceeds the limit.\"}}"),
+			1_000_000,
+		},
+	} {
+		for _, listed := range []bool{false, true} {
+			turn := tierTurn{window: tc.window}
+			if listed {
+				turn.vision = []string{"text-tier"}
+			}
+			provider := &scriptedTierProvider{visionResp: description, imageErr: tc.refusal}
+			resp, err := runTextTierTurn(t, provider, turn)
+			if err != nil || resp != "answered by text-tier" {
+				t.Fatalf("%s, listed=%v: resp=%q err=%v, want the tier to answer", name, listed, resp, err)
+			}
+			calls := provider.turnCalls()
+			if last := calls[len(calls)-1]; last.media || !strings.Contains(last.content, description) {
+				t.Fatalf("%s, listed=%v: answering call media=%v, want the description", name, listed, last.media)
+			}
+		}
+	}
+}
+
+// Another image inline in the history, from an earlier turn, which the model
+// reads; the current one it refuses for its size. The call goes back to it
+// described, with the older image still raw, as it does without the list.
+// (seucaranguejo fork)
+func TestImageTurn_DeclaredModelRefusalWithAnotherImageInTheHistory(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	const earlier = "data:image/png;base64,c21hbGwgaW1hZ2U="
+	tooLarge := errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":" +
+		"\"messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 7032940 bytes > 5242880 bytes\"}}")
+	var answering [2]scriptedCall
+	for i, vision := range [][]string{nil, {"sighted-tier"}} {
+		provider := &scriptedTierProvider{visionResp: description, imageErr: tooLarge, acceptedImage: earlier}
+		resp, err := runTextTierTurn(
+			t,
+			provider,
+			tierTurn{tier: "sighted", vision: vision, history: []providers.Message{
+				{Role: "user", Content: "and this one?", Media: []string{earlier}},
+				{Role: "assistant", Content: "a small icon"},
+			}},
+		)
+		if err != nil || resp != "answered by sighted-tier" {
+			t.Fatalf("vision=%v: resp=%q err=%v, want the tier to answer", vision, resp, err)
+		}
+		calls := provider.turnCalls()
+		answering[i] = calls[len(calls)-1]
+		if !answering[i].media || !strings.Contains(answering[i].content, description) {
+			t.Fatalf("vision=%v: answering call media=%v, want the older image raw and the description",
+				vision, answering[i].media)
+		}
+	}
+	// Each run has its own workspace; the conversation from the earlier turn on is the same.
+	conversation := func(c scriptedCall) string {
+		start := strings.Index(c.content, "and this one?")
+		if start < 0 {
+			t.Fatalf("answering call lost the current turn: %s", c.content)
+		}
+		return regexp.MustCompile(`\S*/chart\.png`).ReplaceAllString(c.content[start:], "chart.png")
+	}
+	if answering[0].model != answering[1].model || conversation(answering[0]) != conversation(answering[1]) {
+		t.Fatalf("answering call with the list:\n%s\nwithout it:\n%s\nwant the same",
+			conversation(answering[1]), conversation(answering[0]))
 	}
 }

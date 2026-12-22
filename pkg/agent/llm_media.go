@@ -373,6 +373,11 @@ func (p *Pipeline) routeCronModelTurn(ts *turnState, exec *turnExecution) error 
 // the routers that enforce a CAPABILITY (vision, cron) run before the user's
 // tier, which is only a preference. (seucaranguejo fork)
 func (p *Pipeline) routeTurnModel(ctx context.Context, ts *turnState, exec *turnExecution) error {
+	// Ahead of delegation, which would turn the images into text: a model that
+	// reads them gets them as they are.
+	if direct, err := p.routeImagesDirect(ts, exec); err != nil || direct {
+		return err
+	}
 	// Auto-delegation: for image turns, prefer a bounded vision sub-call over
 	// swapping the whole turn to the vision model. Falls back to routeMediaTurn's
 	// swap when disabled or when nothing was delegated.
@@ -416,13 +421,25 @@ func (p *Pipeline) routeOffVisionModel(ts *turnState, exec *turnExecution) error
 	if p == nil || ts == nil || ts.agent == nil || exec == nil || len(ts.agent.Candidates) == 0 {
 		return nil
 	}
-	changed, err := p.activateModel(ts, exec, ts.agent.Candidates, strings.TrimSpace(ts.agent.Model))
+	return p.activateMediaModel(ts, exec, ts.agent.Candidates, strings.TrimSpace(ts.agent.Model),
+		"vision_rejected_the_call")
+}
+
+// activateMediaModel is activateModel for a media routing decision, logged
+// with its reason when the model changes. (seucaranguejo fork)
+func (p *Pipeline) activateMediaModel(
+	ts *turnState,
+	exec *turnExecution,
+	candidates []providers.FallbackCandidate,
+	modelName, reason string,
+) error {
+	changed, err := p.activateModel(ts, exec, candidates, modelName)
 	if err != nil || !changed {
 		return err
 	}
 	logger.InfoCF("agent", "Media turn routing selected model", map[string]any{
 		"agent_id":   ts.agent.ID,
-		"reason":     "vision_rejected_the_call",
+		"reason":     reason,
 		"model":      exec.activeModel,
 		"model_name": exec.llmModelName,
 	})

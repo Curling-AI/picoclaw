@@ -644,6 +644,45 @@ func (p *Pipeline) CallLLM(
 			}
 			if changed {
 				modelReplaced = true
+				// The flash may not be on VisionModels: the raw images go
+				// through the routing again before it gets them.
+				// (seucaranguejo fork)
+				if exec.directImages {
+					if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
+						err = rerouteErr
+						break
+					}
+					exec.callMessages = callView(exec.callMessages)
+				}
+				retry--
+				continue
+			}
+		}
+
+		if exec.directImages && !exec.directImagesRefused && isRawImageRefusal(err) {
+			// VisionModels said this model reads these images, and it refused
+			// them: the turn goes the way it would without the list from here
+			// on, this call included, to the description or the vision model.
+			// Before the invalid-image check, which would settle the images
+			// unread without asking the vision model. The memo also settles a
+			// copy of an image in the history. Still on the same model with the
+			// current turn's images raw, the call goes on below, as it would
+			// without the list; another image of the history is not this
+			// decision's. (seucaranguejo fork)
+			exec.directImagesRefused = true
+			from := exec.activeModel
+			if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
+				err = rerouteErr
+				break
+			}
+			if resend := callView(exec.callMessages); exec.activeModel != from ||
+				!hasRawImages(currentTurnMessages(resend, exec.currentTurnStart)) {
+				resendWith(
+					retry+1,
+					"vision_unsupported",
+					"Model declared to read images refused them; routing them as without the list",
+					resend,
+				)
 				retry--
 				continue
 			}
