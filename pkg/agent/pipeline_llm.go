@@ -644,6 +644,16 @@ func (p *Pipeline) CallLLM(
 			}
 			if changed {
 				modelReplaced = true
+				// The flash may not be on VisionModels: the raw images go
+				// through the routing again before it gets them.
+				// (seucaranguejo fork)
+				if exec.directImages {
+					if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
+						err = rerouteErr
+						break
+					}
+					exec.callMessages = callView(exec.callMessages)
+				}
 				retry--
 				continue
 			}
@@ -661,15 +671,26 @@ func (p *Pipeline) CallLLM(
 			}
 		}
 
-		if exec.directImages && !exec.directImagesRefused && isVisionUnsupportedError(err) {
-			// VisionModels said this model reads images, and it does not: the
-			// turn's images go through the description from here on, this call
-			// included. (seucaranguejo fork)
+		if exec.directImages && !exec.directImagesRefused && isRawImageRefusal(err) {
+			// VisionModels said this model reads these images, and it refused
+			// them: the turn goes the way it would without the list from here
+			// on, this call included, to the description or the vision model.
+			// The memo also settles a copy of an image in the history. Still on
+			// the same model with the images raw, the call goes on below, as it
+			// would without the list. (seucaranguejo fork)
 			exec.directImagesRefused = true
-			if outcome, delegateErr := p.delegateMediaTurn(turnCtx, ts, exec); delegateErr == nil &&
-				outcome == delegationDone {
-				resendWith(retry+1, "vision_unsupported",
-					"Model declared to read images refused them; retrying with their description", exec.callMessages)
+			from := exec.activeModel
+			if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
+				err = rerouteErr
+				break
+			}
+			if resend := callView(exec.callMessages); exec.activeModel != from || !hasRawImages(resend) {
+				resendWith(
+					retry+1,
+					"vision_unsupported",
+					"Model declared to read images refused them; routing them as without the list",
+					resend,
+				)
 				retry--
 				continue
 			}

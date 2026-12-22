@@ -124,7 +124,7 @@ func TestLoadConfigDecisionModelFromEnv(t *testing.T) {
 // The models that read images go by env too, for the same reason.
 // (seucaranguejo fork)
 func TestLoadConfigVisionModelsFromEnv(t *testing.T) {
-	t.Setenv("PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS", "grok-4.5,gemini-4-argon")
+	t.Setenv("PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS", "grok-4.5, gemini-4-argon")
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"version": 3}`), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

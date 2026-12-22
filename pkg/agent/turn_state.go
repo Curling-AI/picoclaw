@@ -241,8 +241,8 @@ type turnExecution struct {
 	unreadableImages map[string]struct{}
 	// directImages: this call sends its images raw to a model VisionModels
 	// names (routeImagesDirect). directImagesRefused: that model refused them,
-	// and the turn's images go through the vision model's description from then
-	// on. (seucaranguejo fork)
+	// and the turn's images go the way they would without VisionModels from
+	// then on. (seucaranguejo fork)
 	directImages        bool
 	directImagesRefused bool
 

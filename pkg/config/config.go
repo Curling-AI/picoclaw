@@ -448,7 +448,7 @@ type AgentDefaults struct {
 	// description. Env-only, like TelegramSettings.NoPoll: an older pod
 	// CrashLoops on an unknown config.json field and ignores an unknown env.
 	// (seucaranguejo fork)
-	VisionModels []string `json:"-" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS"`
+	VisionModels FlexibleStringSlice `json:"-" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS"`
 	// ImageContextWindow is the context window of the image/vision model, which is
 	// usually far smaller than the main model's (glm-4.6v 128K vs glm-5.2 1M). When
 	// a media turn routes to the image model, compaction targets this budget so a
