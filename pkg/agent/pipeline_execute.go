@@ -133,6 +133,12 @@ func (p *Pipeline) ExecuteTools(
 		ts.loopDetectorInit = true
 	}
 
+	// Subturn results join after the batch: one between its tool results split
+	// it, and the provider history dropped the batch. An early return still
+	// keeps them, after the results the batch has.
+	subTurnReads := 0
+	defer func() { al.takeSubTurnResults(turnCtx, ts, subTurnReads) }()
+
 toolLoop:
 	for i, tc := range normalizedToolCalls {
 		if ts.hardAbortRequested() {
@@ -352,12 +358,7 @@ toolLoop:
 					})
 
 					messages = append(messages, toolResultMsg)
-					if !ts.opts.NoHistory {
-						persisted := persistableToolMessage(toolResultMsg, hookResult.EphemeralMedia)
-						ts.appendHistoryMessage(persisted)
-						ts.recordPersistedMessage(persisted)
-						ts.ingestMessage(turnCtx, al, persisted)
-					}
+					ts.persistTurnMessage(turnCtx, al, persistableToolMessage(toolResultMsg, hookResult.EphemeralMedia))
 
 					// Surface the tool result as it lands (publishToolResultEvent).
 					// (seucaranguejo fork)
@@ -400,13 +401,7 @@ toolLoop:
 						break toolLoop
 					}
 
-					if msg, ok := al.nextSubTurnResult(ts); ok {
-						messages = append(messages, msg)
-						if !ts.opts.NoHistory {
-							ts.appendHistoryMessage(msg)
-						}
-					}
-
+					subTurnReads++
 					continue
 				}
 				logger.WarnCF("agent", "Hook returned respond action but no HookResult provided",
@@ -783,12 +778,7 @@ toolLoop:
 			ts.repeats.recordRun(effect, repeatKey)
 		}
 		messages = append(messages, toolResultMsg)
-		if !ts.opts.NoHistory {
-			persisted := persistableToolMessage(toolResultMsg, ephemeral || toolResult.EphemeralMedia)
-			ts.appendHistoryMessage(persisted)
-			ts.recordPersistedMessage(persisted)
-			ts.ingestMessage(turnCtx, al, persisted)
-		}
+		ts.persistTurnMessage(turnCtx, al, persistableToolMessage(toolResultMsg, ephemeral || toolResult.EphemeralMedia))
 
 		// Surface the tool result as it lands (publishToolResultEvent). This is
 		// the main (no post-tool-hook) execution path; the hooked path above
@@ -862,14 +852,11 @@ toolLoop:
 			break toolLoop
 		}
 
-		if msg, ok := al.nextSubTurnResult(ts); ok {
-			messages = append(messages, msg)
-			if !ts.opts.NoHistory {
-				ts.appendHistoryMessage(msg)
-			}
-		}
+		subTurnReads++
 	}
 
+	messages = append(messages, al.takeSubTurnResults(turnCtx, ts, subTurnReads)...)
+	subTurnReads = 0
 	exec.messages = messages
 
 	// Continue if pending steering exists (regardless of allResponsesHandled).

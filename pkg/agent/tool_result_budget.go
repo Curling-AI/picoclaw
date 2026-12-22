@@ -44,6 +44,20 @@ import (
 // user's deliverables (as artifacts/mcp does).
 const toolOutputDir = "tool-output"
 
+// savedTexts is a directory under artifacts/ of saved full texts, each with its
+// own bounds: a turn's tool outputs must not prune a message's only full copy.
+type savedTexts string
+
+const (
+	toolOutputs       savedTexts = toolOutputDir
+	savedMessages     savedTexts = toolOutputDir + "/messages"
+	savedCronMessages savedTexts = toolOutputDir + "/messages/cron"
+)
+
+func (s savedTexts) dir(workspace string) string {
+	return filepath.Join(workspace, "artifacts", string(s))
+}
+
 const (
 	// toolOutputHeadShare is the part of the kept characters taken from the
 	// start of the output; the rest comes from its end, where commands print
@@ -85,7 +99,7 @@ const (
 // full output.
 func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content string) string {
 	limit := al.cfg.Tools.GetMaxResultChars()
-	over, ok := saveOversized(ts, toolName, content, limit)
+	over, ok := toolOutputs.saveOversized(ts, toolName, content, limit)
 	if !ok {
 		return content
 	}
@@ -107,7 +121,7 @@ type oversized struct {
 }
 
 // saveOversized saves content past limit runes under stem; false when it fits.
-func saveOversized(ts *turnState, stem, content string, limit int) (oversized, bool) {
+func (s savedTexts) saveOversized(ts *turnState, stem, content string, limit int) (oversized, bool) {
 	if len(content) <= limit {
 		return oversized{}, false
 	}
@@ -120,7 +134,7 @@ func saveOversized(ts *turnState, stem, content string, limit int) (oversized, b
 		"limit":       limit,
 		"session_key": ts.sessionKey,
 	}}
-	over.path, over.err = saveToolOutput(ts.workspace, stem, content)
+	over.path, over.err = s.save(ts.workspace, stem, content)
 	if over.err != nil {
 		over.fields["error"] = over.err.Error()
 	} else {
@@ -135,7 +149,7 @@ func saveElidedResult(ts *turnState, content string) string {
 	if !canReadSavedText(ts) {
 		return ""
 	}
-	path, err := saveToolOutput(ts.workspace, "elided", content)
+	path, err := toolOutputs.save(ts.workspace, "elided", content)
 	if err != nil {
 		logger.WarnCF("agent", "Could not save an elided tool result", map[string]any{
 			"session_key": ts.sessionKey,
@@ -145,38 +159,51 @@ func saveElidedResult(ts *turnState, content string) string {
 	return path
 }
 
-// saveToolOutput stores content under a name made from its hash: the same
-// output is stored once, and its trimmed form reads the same each time, which
-// the loop detector's no-progress check relies on.
-func saveToolOutput(workspace, toolName, content string) (string, error) {
+// save stores content under a name made from its hash: the same output is
+// stored once, and its trimmed form reads the same each time, which the loop
+// detector's no-progress check relies on.
+func (s savedTexts) save(workspace, stem, content string) (string, error) {
 	if workspace == "" {
 		return "", fmt.Errorf("no workspace to save the full output")
 	}
-	dir := filepath.Join(workspace, "artifacts", toolOutputDir)
+	dir := s.dir(workspace)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create %s: %w", dir, err)
 	}
 	sum := sha256.Sum256([]byte(content))
-	path := filepath.Join(dir, toolOutputFileStem(toolName)+"_"+hex.EncodeToString(sum[:8])+".txt")
+	path := filepath.Join(dir, toolOutputFileStem(stem)+"_"+hex.EncodeToString(sum[:8])+".txt")
 	// A repeat only refreshes the file, so pruning counts it as recent. Gone
-	// meanwhile (a concurrent save pruned it), it is written again: the notice
-	// must not point at a file that no longer exists.
-	now := time.Now()
-	switch err := os.Chtimes(path, now, now); {
-	case err == nil:
-		return path, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		logger.WarnCF("agent", "Could not refresh a saved tool output", map[string]any{
-			"path":  path,
-			"error": err.Error(),
-		})
-		return path, nil
+	// meanwhile (a concurrent save pruned it), or cut short by a write that
+	// failed, it is written again: the notice must point at the whole text.
+	if savedWhole(path, content) {
+		now := time.Now()
+		switch err := os.Chtimes(path, now, now); {
+		case err == nil:
+			return path, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			logger.WarnCF("agent", "Could not refresh a saved tool output", map[string]any{
+				"path":  path,
+				"error": err.Error(),
+			})
+			return path, nil
+		}
 	}
 	if err := fileutil.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
+		// The direct-write fallback can leave part of the text at path.
+		if !savedWhole(path, content) {
+			removeSavedToolOutput(path)
+		}
 		return "", fmt.Errorf("write %s: %w", path, err)
 	}
 	pruneSavedToolOutputs(dir, maxSavedToolOutputs, maxSavedToolOutputBytes)
 	return path, nil
+}
+
+// savedWhole reports whether path holds a file of content's size: the name
+// comes from content's hash, so a shorter one is what a failed write left.
+func savedWhole(path, content string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() == int64(len(content))
 }
 
 func toolOutputFileStem(toolName string) string {
@@ -252,10 +279,17 @@ func truncateToolResult(content string, total, limit int, savedPath string) stri
 func keepStartAndEnd(content string, total, limit int, marker func(omitted int) string) string {
 	// The omitted count is below total, so this marker is never shorter than
 	// the real one.
-	keep := max(limit-utf8.RuneCountInString(marker(total)), 0)
+	start, end, omitted := splitStartAndEnd(content, total, limit-utf8.RuneCountInString(marker(total)))
+	return start + marker(omitted) + end
+}
+
+// splitStartAndEnd returns the start and the end of content, total runes long,
+// that keep runes hold, and how many runes they leave out.
+func splitStartAndEnd(content string, total, keep int) (start, end string, omitted int) {
+	keep = max(keep, 0)
 	head := int(float64(keep) * toolOutputHeadShare)
-	start, end := toolshared.HeadAndTail(content, head, keep-head)
-	return start + marker(total-keep) + end
+	start, end = toolshared.HeadAndTail(content, head, keep-head)
+	return start, end, total - keep
 }
 
 // savedToolOutputPath returns the path a trimmed result's notice names, or "".

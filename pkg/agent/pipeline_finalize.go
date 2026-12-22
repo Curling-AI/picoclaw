@@ -60,7 +60,7 @@ func (p *Pipeline) Finalize(
 		case providerForTurn(turnCtx, ts.turnID) != nil:
 		case !exec.finalIsFallback:
 			reply := assistantReply(exec, finalContent)
-			p.persistAssistantReply(turnCtx, ts, reply)
+			ts.persistTurnMessage(turnCtx, p.al, reply)
 			fork = exec.compactionFork(reply)
 		case finalContent != "":
 			notice := assistantReply(exec, finalContent)
@@ -158,13 +158,4 @@ func (exec *turnExecution) compactionFork(reply providers.Message) *compactionFo
 		tools:    exec.providerToolDefs,
 		options:  exec.llmOpts,
 	}
-}
-
-// persistAssistantReply writes a reply into the session history: the turn's
-// answer, or a reply the person watched being streamed before the message
-// they sent meanwhile (keepWatchedReply). (seucaranguejo fork)
-func (p *Pipeline) persistAssistantReply(turnCtx context.Context, ts *turnState, msg providers.Message) {
-	ts.appendHistoryMessage(msg)
-	ts.recordPersistedMessage(msg)
-	ts.ingestMessage(turnCtx, p.al, msg)
 }

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,6 +246,48 @@ func TestDeleteSession_RemovesTheLegacyAliasesButNotTheMainOne(t *testing.T) {
 	}
 	if history, _ := store.GetHistory(ctx, main); len(history) != 1 {
 		t.Errorf("the main session has %d messages, want the 1 it had", len(history))
+	}
+}
+
+// What the before-delete hook removes goes with each key, the aliases' too, even
+// one whose own files are gone. A hook that fails on an alias keeps that alias
+// and the canonical meta for the retry, which removes both.
+func TestDeleteSession_TheHookRunsForEveryKeyAndAFailureKeepsTheSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	const legacy, gone, canonical = "agent:main:whatsapp:direct:7", "agent:main:whatsapp:direct:8", "sk_v1_canonical"
+	if err := store.AddMessage(ctx, legacy, "user", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	seedSession(t, store, canonical)
+	if err := store.UpsertSessionMeta(ctx, canonical, nil, []string{legacy, gone}); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	store.SetBeforeDelete(func(key string) error {
+		ran = append(ran, key)
+		if key == legacy {
+			return errors.New("held")
+		}
+		return nil
+	})
+
+	if err := store.DeleteSession(ctx, canonical); err == nil {
+		t.Fatal("a delete whose hook failed reported success")
+	}
+	if !fileExists(store.jsonlPath(legacy)) || !fileExists(store.metaPath(canonical)) {
+		t.Fatal("the failed hook let the alias or the canonical meta go")
+	}
+
+	store.SetBeforeDelete(func(key string) error { ran = append(ran, key); return nil })
+	if err := store.DeleteSession(ctx, canonical); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if want := []string{legacy, gone, legacy, gone, canonical}; !slices.Equal(ran, want) {
+		t.Fatalf("the hook ran for %v, want %v", ran, want)
+	}
+	if fileExists(store.jsonlPath(legacy)) || fileExists(store.metaPath(canonical)) {
+		t.Fatal("the retry left the session's files")
 	}
 }
 

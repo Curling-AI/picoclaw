@@ -35,6 +35,9 @@ import (
 // lock, and the delete fails, keeping the canonical meta, if it names one that
 // was not removed.
 //
+// The SetBeforeDelete hook runs per key after the checks that can refuse, before
+// its files go; failing, it keeps that key's files and the canonical meta.
+//
 // Clearing a session (empty history, empty summary) is not a delete: the meta
 // and the transcript stay, and the session stays in every listing with no
 // messages, where each listing keeps paying for it.
@@ -85,6 +88,21 @@ func (s *JSONLStore) DeleteSession(ctx context.Context, sessionKey string) error
 	}
 	if err = s.deleteSessionFilesLocked(ctx, sessionKey); err != nil {
 		return fmt.Errorf("memory: delete session: %w", err)
+	}
+	return nil
+}
+
+// SetBeforeDelete installs what DeleteSession removes with each key it deletes,
+// for data kept per session outside its files.
+func (s *JSONLStore) SetBeforeDelete(fn func(sessionKey string) error) {
+	s.beforeDelete.Store(&fn)
+}
+
+// beforeDeleteLocked runs what SetBeforeDelete installed for key; the caller
+// holds key's lock and has passed every check that can refuse the delete.
+func (s *JSONLStore) beforeDeleteLocked(key string) error {
+	if fn := s.beforeDelete.Load(); fn != nil && *fn != nil {
+		return (*fn)(key)
 	}
 	return nil
 }

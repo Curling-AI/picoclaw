@@ -266,11 +266,7 @@ func (al *AgentLoop) runTurn(
 					paceNudged = false
 					al.joinPersonMessage(turnCtx, ts, exec, sent, iteration)
 				}
-				if !ts.opts.NoHistory {
-					ts.appendHistoryMessage(pm)
-					ts.recordPersistedMessage(pm)
-					ts.ingestMessage(turnCtx, al, pm)
-				}
+				ts.persistTurnMessage(turnCtx, al, pm)
 				logger.InfoCF("agent", "Injected steering message into context",
 					map[string]any{
 						"agent_id":    ts.agent.ID,

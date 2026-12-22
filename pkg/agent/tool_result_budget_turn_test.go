@@ -73,6 +73,7 @@ type windowedToolProvider struct {
 	mu         sync.Mutex
 	window     int
 	toolRounds int
+	batch      int                    // tool calls per answer; one by default
 	callID     func(round int) string // the id of each tool call; "call-N" by default
 	calls      []windowedCall
 }
@@ -114,15 +115,15 @@ func (p *windowedToolProvider) Chat(
 		return nil, errInputExceedsContextWindow
 	}
 	if toolResults < p.toolRounds {
-		id := fmt.Sprintf("call-%d", toolResults+1)
-		if p.callID != nil {
-			id = p.callID(toolResults + 1)
+		var calls []providers.ToolCall
+		for round := toolResults + 1; round <= toolResults+max(p.batch, 1); round++ {
+			id := fmt.Sprintf("call-%d", round)
+			if p.callID != nil {
+				id = p.callID(round)
+			}
+			calls = append(calls, providers.ToolCall{ID: id, Name: "big_output", Arguments: map[string]any{}})
 		}
-		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
-			ID:        id,
-			Name:      "big_output",
-			Arguments: map[string]any{},
-		}}}, nil
+		return &providers.LLMResponse{ToolCalls: calls}, nil
 	}
 	return &providers.LLMResponse{Content: "done"}, nil
 }

@@ -117,7 +117,7 @@ func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.
 
 func TestSaveToolOutput(t *testing.T) {
 	t.Run("needs a workspace", func(t *testing.T) {
-		if _, err := saveToolOutput("", "exec", "output"); err == nil {
+		if _, err := toolOutputs.save("", "exec", "output"); err == nil {
 			t.Fatal("saved without a workspace: the file would land in the process's working directory")
 		}
 	})
@@ -125,7 +125,7 @@ func TestSaveToolOutput(t *testing.T) {
 	t.Run("names stay short and inside the directory", func(t *testing.T) {
 		ws := t.TempDir()
 		for _, name := range []string{strings.Repeat("mcp_server_tool_", 30), "../../etc/passwd"} {
-			path, err := saveToolOutput(ws, name, "output of "+name)
+			path, err := toolOutputs.save(ws, name, "output of "+name)
 			if err != nil {
 				t.Fatalf("save %q: %v", name, err)
 			}
@@ -140,19 +140,62 @@ func TestSaveToolOutput(t *testing.T) {
 
 	t.Run("an output pruned meanwhile is written again", func(t *testing.T) {
 		ws := t.TempDir()
-		path, err := saveToolOutput(ws, "exec", "the output")
+		path, err := toolOutputs.save(ws, "exec", "the output")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if rmErr := os.Remove(path); rmErr != nil { // a concurrent save pruned it
 			t.Fatal(rmErr)
 		}
-		again, err := saveToolOutput(ws, "exec", "the output")
+		again, err := toolOutputs.save(ws, "exec", "the output")
 		if err != nil || again != path {
 			t.Fatalf("second save = %q (err %v), want %q", again, err, path)
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != "the output" {
 			t.Fatalf("the notice points at %s, which holds %q (err %v)", path, got, err)
+		}
+	})
+
+	t.Run("a file a failed write cut short is written again", func(t *testing.T) {
+		ws := t.TempDir()
+		path, err := toolOutputs.save(ws, "exec", "the output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if truncErr := os.Truncate(path, 0); truncErr != nil {
+			t.Fatal(truncErr)
+		}
+		again, err := toolOutputs.save(ws, "exec", "the output")
+		if err != nil || again != path {
+			t.Fatalf("second save = %q (err %v), want %q", again, err, path)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "the output" {
+			t.Fatalf("the notice points at %s, which holds %q (err %v)", path, got, err)
+		}
+	})
+
+	t.Run("a failed write leaves nothing in the way of the next", func(t *testing.T) {
+		ws := t.TempDir()
+		path, err := toolOutputs.save(ws, "exec", "the output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A directory where the file goes fails the rename and the direct write.
+		if rmErr := os.Remove(path); rmErr != nil {
+			t.Fatal(rmErr)
+		}
+		if mkErr := os.Mkdir(path, 0o700); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if _, saveErr := toolOutputs.save(ws, "exec", "the output"); saveErr == nil {
+			t.Fatal("saved over a directory")
+		}
+		again, err := toolOutputs.save(ws, "exec", "the output")
+		if err != nil || again != path {
+			t.Fatalf("save after the failed one = %q (err %v), want %q", again, err, path)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "the output" {
+			t.Fatalf("%s holds %q (err %v)", path, got, err)
 		}
 	})
 
@@ -167,7 +210,7 @@ func TestSaveToolOutput(t *testing.T) {
 		ws := t.TempDir()
 		paths := make([]string, 0, maxSavedToolOutputs+3)
 		for i := range maxSavedToolOutputs + 3 {
-			path, err := saveToolOutput(ws, "exec", fmt.Sprintf("output %d", i))
+			path, err := toolOutputs.save(ws, "exec", fmt.Sprintf("output %d", i))
 			if err != nil {
 				t.Fatal(err)
 			}
