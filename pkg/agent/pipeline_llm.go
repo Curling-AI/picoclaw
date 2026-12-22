@@ -933,6 +933,7 @@ func (p *Pipeline) CallLLM(
 					messages:     callTail,
 					elided:       exec.elidedToolResults,
 					savedOutputs: ts.savedToolOutputsSnapshot(),
+					save:         func(content string) string { return saveElidedResult(ts, content) },
 				}, budget, buildCall)
 				if ok {
 					logger.WarnCF("agent", "Elided earlier tool results of the active turn to fit the context window",

@@ -606,6 +606,20 @@ func TestSaveConfig_DisabledEvolutionOmitsApplyMode(t *testing.T) {
 	assert.False(t, loaded.Evolution.AutoAppliesDrafts())
 }
 
+func TestSaveConfig_LeavesDefaultMCPMaxInlineTextCharsOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := SaveConfig(path, DefaultConfig()); err != nil {
+		t.Fatalf("SaveConfig() error: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "max_inline_text_chars") {
+		t.Fatal("the default was written to config.json, so a later default would not reach this install")
+	}
+}
+
 func TestLoadConfig_MCPMaxInlineTextChars(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")

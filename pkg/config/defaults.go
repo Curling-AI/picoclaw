@@ -477,8 +477,7 @@ func DefaultConfig() *Config {
 					UseBM25:          true,
 					UseRegex:         false,
 				},
-				MaxInlineTextChars: DefaultMCPMaxInlineTextChars,
-				Servers:            map[string]MCPServerConfig{},
+				Servers: map[string]MCPServerConfig{},
 			},
 			AppendFile: ToolConfig{
 				Enabled: true,

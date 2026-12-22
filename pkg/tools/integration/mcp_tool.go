@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
@@ -57,7 +58,7 @@ func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool 
 		manager:            manager,
 		serverName:         serverName,
 		tool:               tool,
-		maxInlineTextRunes: maxMCPInlineTextRunes,
+		maxInlineTextRunes: config.DefaultMCPMaxInlineTextChars,
 	}
 }
 
@@ -81,7 +82,6 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 }
 
 const (
-	maxMCPInlineTextRunes = 80 * 1024
 	// Enough of a larger result to see its structure, or whether it answers.
 	largeTextExcerptRunes = 8 * 1024
 	// A payload the sanitizer cut is saved past this size even when it fits
@@ -521,8 +521,18 @@ func extractContentText(content []mcp.Content) string {
 
 func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Content) *ToolResult {
 	llmParts := make([]string, 0, len(content))
+	// The same parts, split: an excerpt cuts the text, never the notes.
+	textParts := make([]string, 0, len(content))
+	noteParts := make([]string, 0, len(content))
 	rawTextParts := make([]string, 0, len(content))
 	mediaRefs := make([]string, 0, len(content))
+
+	addNote := func(note string) {
+		if note != "" {
+			llmParts = append(llmParts, note)
+			noteParts = append(noteParts, note)
+		}
+	}
 
 	for _, c := range content {
 		switch v := c.(type) {
@@ -534,6 +544,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			safeText := strings.TrimSpace(sanitizeToolLLMContent(v.Text))
 			if safeText != "" {
 				llmParts = append(llmParts, safeText)
+				textParts = append(textParts, safeText)
 			}
 		case *mcp.ImageContent:
 			ref, note := t.storeBinaryContent(
@@ -546,9 +557,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			addNote(note)
 		case *mcp.AudioContent:
 			ref, note := t.storeBinaryContent(
 				ctx,
@@ -560,30 +569,32 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			addNote(note)
 		case *mcp.ResourceLink:
-			llmParts = append(llmParts, summarizeResourceLink(v))
+			addNote(summarizeResourceLink(v))
 		case *mcp.EmbeddedResource:
 			ref, note, rawText := t.storeEmbeddedResource(ctx, v)
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if rawText != "" {
-				rawTextParts = append(rawTextParts, rawText)
+			if rawText == "" {
+				addNote(note)
+				continue
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			rawTextParts = append(rawTextParts, rawText)
+			llmParts = append(llmParts, note)
+			textParts = append(textParts, note)
 		default:
-			llmParts = append(llmParts, fmt.Sprintf("[MCP returned unsupported content type %T]", v))
+			addNote(fmt.Sprintf("[MCP returned unsupported content type %T]", v))
 		}
 	}
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText, forLLM); artifactResult != nil {
+	if artifactResult := t.persistLargeTextArtifact(rawText, strings.Join(textParts, "\n")); artifactResult != nil {
+		if len(noteParts) > 0 {
+			artifactResult.ForLLM += "\n\n" + strings.Join(noteParts, "\n")
+		}
 		artifactResult.Media = mediaRefs
 		return artifactResult
 	}
@@ -602,7 +613,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
-		limit = maxMCPInlineTextRunes
+		limit = config.DefaultMCPMaxInlineTextChars
 	}
 	size := utf8.RuneCountInString(text)
 	if payloadOmitted(llmText) {
@@ -677,14 +688,13 @@ func payloadOmitted(llmText string) bool {
 // excerptStartAndEnd keeps the first three quarters and the last quarter of
 // limit runes of text, or all of it when it fits.
 func excerptStartAndEnd(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
+	total := utf8.RuneCountInString(text)
+	if total <= limit {
 		return text
 	}
 	head := limit * 3 / 4
-	tail := limit - head
-	return fmt.Sprintf("%s\n[... %d characters omitted ...]\n%s",
-		string(runes[:head]), len(runes)-limit, string(runes[len(runes)-tail:]))
+	start, end := toolshared.HeadAndTail(text, head, limit-head)
+	return start + toolshared.OmittedOutputMarker(total-limit) + end
 }
 
 func (t *MCPTool) storeEmbeddedResource(ctx context.Context, content *mcp.EmbeddedResource) (string, string, string) {

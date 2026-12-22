@@ -62,15 +62,12 @@ const (
 )
 
 const (
-	truncatedToolResultPrefix = toolshared.TruncatedResultPrefix
-	savedToolOutputPrefix     = toolshared.SavedOutputPrefix
-	savedToolOutputSuffix     = toolshared.SavedOutputSuffix
-)
-
-const (
 	elidedToolResultMarker = "[Tool output elided"
 	// A shorter result costs about as much as the note that would replace it.
 	minElidableToolResultChars = 1024
+	// Running the tool again for less than this costs little, and a turn can
+	// elide more small results than saved outputs are kept.
+	minSavedElisionChars = 16 * 1024
 	// The newest batch, elided only when nothing else makes the call fit,
 	// keeps this much of each result: with nothing to read, the model would
 	// run the same tools again into the same overflow.
@@ -130,6 +127,22 @@ func saveOversized(ts *turnState, stem, content string, limit int) (oversized, b
 		over.fields["saved_to"] = over.path
 	}
 	return over, true
+}
+
+// saveElidedResult stores a result the turn is about to elide, or returns ""
+// when the model could not read it back.
+func saveElidedResult(ts *turnState, content string) string {
+	if !canReadSavedText(ts) {
+		return ""
+	}
+	path, err := saveToolOutput(ts.workspace, "elided", content)
+	if err != nil {
+		logger.WarnCF("agent", "Could not save an elided tool result", map[string]any{
+			"session_key": ts.sessionKey,
+			"error":       err.Error(),
+		})
+	}
+	return path
 }
 
 // saveToolOutput stores content under a name made from its hash: the same
@@ -230,7 +243,8 @@ func removeSavedToolOutput(path string) {
 // or "".
 func truncateToolResult(content string, total, limit int, savedPath string) string {
 	notice := toolshared.TruncatedResultNotice(total, savedPath)
-	return notice + keepStartAndEnd(content, total, limit-utf8.RuneCountInString(notice), omittedToolOutputMarker)
+	limit -= utf8.RuneCountInString(notice)
+	return notice + keepStartAndEnd(content, total, limit, toolshared.OmittedOutputMarker)
 }
 
 // keepStartAndEnd keeps content's start and end within limit runes, joined by
@@ -240,43 +254,23 @@ func keepStartAndEnd(content string, total, limit int, marker func(omitted int) 
 	// the real one.
 	keep := max(limit-utf8.RuneCountInString(marker(total)), 0)
 	head := int(float64(keep) * toolOutputHeadShare)
-	start, end := headAndTail(content, head, keep-head)
+	start, end := toolshared.HeadAndTail(content, head, keep-head)
 	return start + marker(total-keep) + end
-}
-
-// headAndTail returns the first head and the last tail runes of content,
-// which must hold more than head+tail runes.
-func headAndTail(content string, head, tail int) (string, string) {
-	headEnd := 0
-	for range head {
-		_, size := utf8.DecodeRuneInString(content[headEnd:])
-		headEnd += size
-	}
-	tailStart := len(content)
-	for range tail {
-		_, size := utf8.DecodeLastRuneInString(content[:tailStart])
-		tailStart -= size
-	}
-	return content[:headEnd], content[tailStart:]
-}
-
-func omittedToolOutputMarker(omitted int) string {
-	return fmt.Sprintf("\n\n[… %d characters omitted …]\n\n", omitted)
 }
 
 // savedToolOutputPath returns the path a trimmed result's notice names, or "".
 // Any tool can print the same words, so callers check the path against what
 // the turn saved (activeTurn.savedOutput).
 func savedToolOutputPath(content string) string {
-	if !strings.HasPrefix(content, truncatedToolResultPrefix) {
+	if !strings.HasPrefix(content, toolshared.TruncatedResultPrefix) {
 		return ""
 	}
 	notice, _, _ := strings.Cut(content, "]\n\n")
-	_, rest, found := strings.Cut(notice, savedToolOutputPrefix)
+	_, rest, found := strings.Cut(notice, toolshared.SavedOutputPrefix)
 	if !found {
 		return ""
 	}
-	path, _, found := strings.Cut(rest, savedToolOutputSuffix)
+	path, _, found := strings.Cut(rest, toolshared.SavedOutputSuffix)
 	if !found {
 		return ""
 	}
@@ -347,8 +341,8 @@ func toolResultExcerpt(content string, chars int) string {
 		return content
 	}
 	head := newestBatchExcerptChars * 2 / 3
-	start, end := headAndTail(content, head, newestBatchExcerptChars-head)
-	return start + omittedToolOutputMarker(chars-newestBatchExcerptChars) + end
+	start, end := toolshared.HeadAndTail(content, head, newestBatchExcerptChars-head)
+	return start + toolshared.OmittedOutputMarker(chars-newestBatchExcerptChars) + end
 }
 
 // withElidedToolResults returns messages, whose active turn starts at
@@ -397,6 +391,8 @@ type activeTurn struct {
 	stable, messages []providers.Message
 	elided           turnElisions
 	savedOutputs     map[string]bool
+	// save stores a result about to be elided and returns its path, or "".
+	save func(content string) string
 }
 
 // savedOutput is where the full output of a trimmed result went, if this turn
@@ -406,6 +402,18 @@ func (t activeTurn) savedOutput(content string) string {
 		return path
 	}
 	return ""
+}
+
+// saveElided is where the note may send the model for a result it stands in
+// for. One that opens with the notice is already a trimmed text.
+func (t activeTurn) saveElided(content string, chars int) string {
+	if path := t.savedOutput(content); path != "" {
+		return path
+	}
+	if t.save == nil || chars < minSavedElisionChars || strings.HasPrefix(content, toolshared.TruncatedResultPrefix) {
+		return ""
+	}
+	return t.save(content)
 }
 
 // fitTurnByElision is the context retry's last resort when even the active
@@ -488,8 +496,8 @@ func pickElisions(turn activeTurn, phase elisionPhase, next turnElisions, goal i
 		e := elidedToolResult{
 			toolCallID: msg.ToolCallID,
 			chars:      utf8.RuneCountInString(msg.Content),
-			savedPath:  turn.savedOutput(msg.Content),
 		}
+		e.savedPath = turn.saveElided(msg.Content, e.chars)
 		if phase.excerpt {
 			e.excerpt = toolResultExcerpt(msg.Content, e.chars)
 		}

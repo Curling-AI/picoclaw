@@ -1181,7 +1181,7 @@ func TestExcerptStartAndEnd(t *testing.T) {
 	if got := excerptStartAndEnd("12345678", 8); got != "12345678" {
 		t.Fatalf("text that fits changed: %q", got)
 	}
-	if got, want := excerptStartAndEnd("áb3456789ç", 8), "áb3456\n[... 2 characters omitted ...]\n9ç"; got != want {
+	if got, want := excerptStartAndEnd("áb3456789ç", 8), "áb3456"+toolshared.OmittedOutputMarker(2)+"9ç"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -1249,5 +1249,32 @@ func TestMCPTool_Execute_OmittedPayloadIsSavedBelowInlineLimit(t *testing.T) {
 				t.Fatalf("want the path and no payload, got %.300q", result.ForLLM)
 			}
 		})
+	}
+}
+
+func TestMCPTool_Execute_ExcerptKeepsLinksAndNotes(t *testing.T) {
+	half := strings.Repeat("a row of plain text, ", 2700)
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{
+				&mcp.TextContent{Text: half},
+				&mcp.ResourceLink{URI: "https://example.com/report.pdf", Name: "report"},
+				&mcp.ImageContent{MIMEType: "image/png", Data: []byte("png")},
+				&mcp.TextContent{Text: half},
+			}}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
+	mcpTool.SetWorkspace(t.TempDir())
+
+	result := mcpTool.Execute(context.Background(), nil)
+
+	if len(result.ArtifactTags) != 1 {
+		t.Fatalf("expected the text to be saved, got %.300q", result.ForLLM)
+	}
+	for _, want := range []string{"https://example.com/report.pdf", "image/png"} {
+		if n := strings.Count(result.ForLLM, want); n != 1 {
+			t.Fatalf("result mentions %q %d times, want once", want, n)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package toolshared
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -12,27 +11,6 @@ const (
 	HandledToolLLMNote   = "The requested output has already been delivered to the user in the current chat. Do not call send_file or any other delivery tool again. If you reply, provide only a brief confirmation."
 	ArtifactPathsLLMNote = "Use `send_file` with one of these paths to send it to the user, or use file/exec tools to save it inside the workspace if requested."
 )
-
-// The notice that opens a trimmed result. An elision note repeats where the
-// full output went, so the model reads the file instead of running the tool
-// again.
-const (
-	TruncatedResultPrefix = "[Tool output truncated: "
-	SavedOutputPrefix     = "The full output is saved at "
-	SavedOutputSuffix     = ": read it in parts with read_file"
-)
-
-// TruncatedResultNotice opens a result of total runes trimmed to its start and
-// end. savedPath is where the full output went, or "".
-func TruncatedResultNotice(total int, savedPath string) string {
-	where := "The full output could not be saved."
-	if savedPath != "" {
-		where = SavedOutputPrefix + savedPath + SavedOutputSuffix + " (offset/length) or search it with grep."
-	}
-	return fmt.Sprintf("%s%d characters, too long for the conversation; only its start and end are shown. %s "+
-		"Narrow the request (filters, selectors, limits) instead of repeating it.]\n\n",
-		TruncatedResultPrefix, total, where)
-}
 
 // MCPAccountSignal is what a connector's answer says about its account.
 type MCPAccountSignal int

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // savedMessageStem names trimmed messages among the saved tool outputs, whose
@@ -87,6 +88,6 @@ func (al *AgentLoop) nextSubTurnResult(ts *turnState) (providers.Message, bool) 
 // channels put the sender's tag and the runtime its system prefixes.
 func omittedMessageMarker(total, omitted int, savedPath string) string {
 	return fmt.Sprintf("\n\n[… %d of this message's %d characters omitted, too long for the conversation. "+
-		"The full message is saved at %s%s (offset/length) or search it with grep …]\n\n",
-		omitted, total, savedPath, savedToolOutputSuffix)
+		"The full message is saved at %s%s or search it with grep …]\n\n",
+		omitted, total, savedPath, toolshared.SavedOutputSuffix)
 }
