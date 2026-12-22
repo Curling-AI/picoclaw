@@ -84,6 +84,16 @@ func TestBoundToolResultForLLM_LeavesResultsWithinTheLimitAlone(t *testing.T) {
 	}
 }
 
+// The turn must fit: a result whose full output cannot be saved is trimmed
+// all the same.
+func TestBoundToolResultForLLM_TrimsAResultItCannotSave(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	got := al.boundToolResultForLLM(&turnState{}, "exec", bigOutput(500_000, 1))
+	if n := utf8.RuneCountInString(got); n > config.DefaultToolMaxResultChars {
+		t.Fatalf("kept %d runes of an output it could not save", n)
+	}
+}
+
 // The loop detector's no-progress check hashes tool results: the same output
 // must come back as the same trimmed text, and be stored once.
 func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.T) {

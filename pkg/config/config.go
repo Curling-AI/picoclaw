@@ -1390,7 +1390,8 @@ type ToolsConfig struct {
 	// MaxResultChars caps how much of a single tool result enters the turn;
 	// past it the result is trimmed and the full output saved to the
 	// workspace. The active turn is never compacted, so one oversized result
-	// used to make the turn alone overflow the context window.
+	// used to make the turn alone overflow the context window. A message the
+	// turn receives gets at most the same limit.
 	// Default: DefaultToolMaxResultChars. (seucaranguejo fork)
 	MaxResultChars int `json:"max_result_chars,omitempty" yaml:"-" env:"PICOCLAW_TOOLS_MAX_RESULT_CHARS"`
 }

@@ -90,28 +90,48 @@ const (
 // full output.
 func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content string) string {
 	limit := al.cfg.Tools.GetMaxResultChars()
-	if len(content) <= limit {
+	over, ok := saveOversized(ts, toolName, content, limit)
+	if !ok {
 		return content
+	}
+	over.fields["tool"] = toolName
+	if over.err == nil {
+		ts.recordSavedToolOutput(over.path)
+	}
+	logger.WarnCF("agent", "Tool result over the limit; trimmed before entering the turn", over.fields)
+	return truncateToolResult(content, over.total, limit, over.path)
+}
+
+// oversized is content past its limit, saved in full for its trimmed form to
+// point at; fields describe it for the log.
+type oversized struct {
+	total  int
+	path   string
+	err    error
+	fields map[string]any
+}
+
+// saveOversized saves content past limit runes under stem; false when it fits.
+func saveOversized(ts *turnState, stem, content string, limit int) (oversized, bool) {
+	if len(content) <= limit {
+		return oversized{}, false
 	}
 	total := utf8.RuneCountInString(content)
 	if total <= limit {
-		return content
+		return oversized{}, false
 	}
-	fields := map[string]any{
-		"tool":        toolName,
+	over := oversized{total: total, fields: map[string]any{
 		"chars":       total,
 		"limit":       limit,
 		"session_key": ts.sessionKey,
-	}
-	path, err := saveToolOutput(ts.workspace, toolName, content)
-	if err != nil {
-		fields["error"] = err.Error()
+	}}
+	over.path, over.err = saveToolOutput(ts.workspace, stem, content)
+	if over.err != nil {
+		over.fields["error"] = over.err.Error()
 	} else {
-		fields["saved_to"] = path
-		ts.recordSavedToolOutput(path)
+		over.fields["saved_to"] = over.path
 	}
-	logger.WarnCF("agent", "Tool result over the limit; trimmed before entering the turn", fields)
-	return truncateToolResult(content, total, limit, path)
+	return over, true
 }
 
 // saveToolOutput stores content under a name made from its hash: the same
@@ -209,17 +229,21 @@ func removeSavedToolOutput(path string) {
 
 // truncateToolResult keeps the start and the end of content, total runes long,
 // within limit runes, notes included. savedPath is where the full output went,
-// or "". It slices by byte offsets found rune by rune: a []rune of an 18MB
-// output would cost four times its size.
+// or "".
 func truncateToolResult(content string, total, limit int, savedPath string) string {
 	notice := truncatedToolResultNotice(total, savedPath)
+	return notice + keepStartAndEnd(content, total, limit-utf8.RuneCountInString(notice), omittedToolOutputMarker)
+}
+
+// keepStartAndEnd keeps content's start and end within limit runes, joined by
+// marker(omitted runes); byte offsets, since a []rune would quadruple its size.
+func keepStartAndEnd(content string, total, limit int, marker func(omitted int) string) string {
 	// The omitted count is below total, so this marker is never shorter than
 	// the real one.
-	markerRunes := utf8.RuneCountInString(omittedToolOutputMarker(total))
-	keep := max(limit-utf8.RuneCountInString(notice)-markerRunes, 0)
+	keep := max(limit-utf8.RuneCountInString(marker(total)), 0)
 	head := int(float64(keep) * toolOutputHeadShare)
 	start, end := headAndTail(content, head, keep-head)
-	return notice + start + omittedToolOutputMarker(total-keep) + end
+	return start + marker(total-keep) + end
 }
 
 // headAndTail returns the first head and the last tail runes of content,
