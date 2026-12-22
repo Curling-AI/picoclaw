@@ -143,6 +143,21 @@ func (b *JSONLBackend) GetSessionScope(sessionKey string) *SessionScope {
 	return decodeSessionScope(meta.Scope)
 }
 
+// ConversationKeys is sessionKey's canonical key, then the legacy keys its meta
+// names as aliases: a promoted conversation wrote under one of those before.
+func (b *JSONLBackend) ConversationKeys(sessionKey string) []string {
+	sessionKey = b.resolveSessionKey(sessionKey)
+	metaStore, ok := b.store.(metaAwareStore)
+	if !ok {
+		return []string{sessionKey}
+	}
+	meta, err := metaStore.GetSessionMeta(context.Background(), sessionKey)
+	if err != nil {
+		return []string{sessionKey}
+	}
+	return append([]string{sessionKey}, memory.LegacyAliasesOf(sessionKey, meta.Aliases)...)
+}
+
 func decodeSessionScope(raw json.RawMessage) *SessionScope {
 	if len(raw) == 0 {
 		return nil

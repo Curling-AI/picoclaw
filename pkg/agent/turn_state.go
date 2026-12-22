@@ -965,6 +965,18 @@ func (ts *turnState) recordPersistedMessage(msg providers.Message) {
 	ts.persistedMessages = append(ts.persistedMessages, msg)
 }
 
+// persistTurnMessage stores a message the turn took in as the turn's own: a
+// context retry protects the turn from its first persisted message on, and one
+// missing from that record left the person's request open to compaction.
+func (ts *turnState) persistTurnMessage(ctx context.Context, al *AgentLoop, msg providers.Message) {
+	if ts.opts.NoHistory {
+		return
+	}
+	ts.appendHistoryMessage(msg)
+	ts.recordPersistedMessage(msg)
+	ts.ingestMessage(ctx, al, msg)
+}
+
 // recordSavedToolOutput notes a full output this turn saved under
 // artifacts/tool-output: the only paths an elision note may point the model
 // at. (seucaranguejo fork)
@@ -1018,11 +1030,7 @@ func readRestorePoint(
 	key string,
 ) (history []providers.Message, refs []memory.ContentRef, summary, domain string, err error) {
 	if reader, ok := store.(memory.HistoryContentLineage); ok {
-		canonical := key
-		if resolver, supported := store.(interface{ ResolveSessionKey(key string) string }); supported {
-			canonical = resolver.ResolveSessionKey(key)
-		}
-		frame, err := reader.ReadHistoryContentFrame(context.Background(), canonical)
+		frame, err := reader.ReadHistoryContentFrame(context.Background(), canonicalSessionKey(store, key))
 		if !errors.Is(err, memory.ErrHistoryUnsupported) {
 			if err != nil {
 				return nil, nil, "", "", err

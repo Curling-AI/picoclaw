@@ -122,7 +122,7 @@ func (s *JSONLStore) legacyAliasesOnDisk(sessionKey string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the aliases: %w", err)
 	}
-	return legacyAliasesOf(sessionKey, meta.Aliases), nil
+	return LegacyAliasesOf(sessionKey, meta.Aliases), nil
 }
 
 // aliasesAddedOnDisk are the legacy aliases the meta on disk names now that
@@ -141,9 +141,9 @@ func (s *JSONLStore) aliasesAddedOnDisk(sessionKey string, removed []string) ([]
 	return added, nil
 }
 
-// legacyAliasesOf keeps the aliases that are not the session's key and not the
+// LegacyAliasesOf keeps the aliases that are not the session's key and not the
 // main session's.
-func legacyAliasesOf(sessionKey string, aliases []string) []string {
+func LegacyAliasesOf(sessionKey string, aliases []string) []string {
 	var legacy []string
 	for _, alias := range aliases {
 		if alias == "" || alias == sessionKey || isMainSessionAlias(alias) {

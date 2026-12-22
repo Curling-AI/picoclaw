@@ -8,15 +8,18 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
+// savedMessagesDir is where a workspace keeps the full messages.
 // savedMessage fails the test unless kept holds the start and the end of full
 // within the limit, and names a file holding full. Text before the start is
 // what the prompt adds around a message.
@@ -92,7 +95,7 @@ func TestBoundUserMessage(t *testing.T) {
 	} {
 		t.Run(tc.name+" stays whole", func(t *testing.T) {
 			ts := readerTurn(t)
-			dir := filepath.Join(ts.workspace, "artifacts", toolOutputDir)
+			dir := savedMessages.dir(ts.workspace)
 			tc.turn(ts)
 			if got := al.boundUserMessage(ts, tc.content); got != tc.content {
 				t.Fatal("the message was changed")
@@ -236,7 +239,7 @@ func TestOversizedMessagesStayWholeWithoutHistory(t *testing.T) {
 			t.Fatalf("no model call got the message starting %q whole", full[:32])
 		}
 	}
-	dir := filepath.Join(cfg.Agents.Defaults.Workspace, "artifacts", toolOutputDir)
+	dir := savedMessages.dir(cfg.Agents.Defaults.Workspace)
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Fatalf("saved %d files in a turn without history", len(entries))
 	}
@@ -283,62 +286,495 @@ func TestOversizedSubTurnResultArrivingDuringAToolEntersTrimmed(t *testing.T) {
 
 func TestMessageLimit(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
+	const sessionKey = "agent:main:limit"
 	for _, tc := range []struct {
 		name                  string
 		window, percent, keep int
+		maxTokens             int
+		session               []int // characters of each stored message
+		active                int   // how many of the last stored messages the turn wrote
+		message               int
 		want                  int
 	}{
-		{"a window whose share passes the tool limit keeps it", 1_000_000, 50, 6, config.DefaultToolMaxResultChars},
-		{"a smaller window gets its share", 100_000, 75, 4, 75_000 / 6 * 5 / 2},
-		{"a share below the floor gets the floor", 16_384, 75, 1000, minMessageLimit},
-		{"an unknown window keeps the tool limit", 0, 75, 4, config.DefaultToolMaxResultChars},
+		{"a window whose share passes the tool limit keeps it", 1_000_000, 50, 6, 0, nil, 0, 600_000, config.DefaultToolMaxResultChars},
+		{"a message the kept ones leave room for keeps the tool limit", 1_000_000, 50, 100, 0, nil, 0, 20_000, config.DefaultToolMaxResultChars},
+		{"older history compaction drops does not count", 100_000, 75, 4, 0, []int{150_000, 10, 10, 10, 10}, 0, 40_000, config.DefaultToolMaxResultChars},
+		{"a message the kept ones leave no room for gets its share", 1_000_000, 50, 100, 0, []int{1_240_000}, 0, 20_000, 500_000 / 102 * 5 / 2},
+		{"a message the kept ones leave less than half the room for gets its share", 1_000_000, 50, 100, 0, []int{700_000}, 0, 20_000, 500_000 / 102 * 5 / 2},
+		{"a message past a quarter of the threshold gets its share, even first", 100_000, 75, 4, 0, nil, 0, 98_000, 75_000 / 6 * 5 / 2},
+		{"a message the output reserve leaves no room for gets its share", 65_536, 90, 6, 32_768, nil, 0, 30_000, 58_982 / 8 * 5 / 2},
+		{"the active turn counts past the kept messages", 100_000, 75, 4, 0, []int{10_000, 10_000, 10, 10, 10, 10}, 6, 40_000, 75_000 / 6 * 5 / 2},
+		{"a share below the floor gets the floor", 16_384, 75, 1000, 0, nil, 0, 40_000, minMessageLimit},
+		{"an unknown window keeps the tool limit", 0, 75, 4, 0, nil, 0, 600_000, config.DefaultToolMaxResultChars},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ts := &turnState{agent: &AgentInstance{
-				ContextWindow:         tc.window,
-				SummarizeTokenPercent: tc.percent,
-				KeepLastMessages:      tc.keep,
-			}}
-			if got := al.messageLimit(ts); got != tc.want {
+			sessions := session.NewSessionManager("")
+			for _, size := range tc.session {
+				sessions.AddMessage(sessionKey, "user", strings.Repeat("s", size))
+			}
+			history := sessions.GetHistory(sessionKey)
+			ts := &turnState{
+				sessionKey:        sessionKey,
+				persistedMessages: history[len(history)-tc.active:],
+				agent: &AgentInstance{
+					ContextWindow:         tc.window,
+					SummarizeTokenPercent: tc.percent,
+					KeepLastMessages:      tc.keep,
+					MaxTokens:             tc.maxTokens,
+					Sessions:              sessions,
+				},
+			}
+			if got := al.messageLimit(ts, strings.Repeat("m", tc.message)); got != tc.want {
 				t.Fatalf("messageLimit = %d, want %d", got, tc.want)
 			}
 		})
 	}
 }
 
-// A session fed only messages past its window's share was cut after every
-// turn: what it kept already crossed the threshold.
-func TestOversizedMessagesLetTheSessionStayBelowTheThreshold(t *testing.T) {
+// A message's saved copy is its only full one: the tool outputs saved after it
+// must not prune it.
+func TestSavedMessagesOutliveToolOutputs(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	ts := readerTurn(t)
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	trimmed := al.boundUserMessage(ts, full)
+	for i := range maxSavedToolOutputs + 2 {
+		if _, err := toolOutputs.save(ts.workspace, "exec", fmt.Sprintf("output %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedMessage(t, "after the tool outputs", trimmed, full)
+}
+
+// A trimmed message sent again with a line added (an edit) is trimmed again.
+// The first trim's note, in the part the second leaves out, names where the
+// middle of the original went; it goes along.
+func TestTrimmingATrimmedMessageKeepsItsEarlierNote(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	ts := readerTurn(t)
+	full := "start of the message " + strings.Repeat("m", 3*config.DefaultToolMaxResultChars) + " end of the message"
+	first := al.boundUserMessage(ts, full)
+	note := earlierMessageNote.FindString(first)
+	if note == "" {
+		t.Fatal("the first trim left no note")
+	}
+	edited := first + "\nOne more line."
+	second := al.boundUserMessage(ts, edited)
+	savedMessage(t, "second trim", second, edited)
+	if !strings.Contains(second, note) {
+		t.Fatalf(
+			"the second trim dropped the first one's note; it keeps %q",
+			earlierMessageNote.FindAllString(second, -1),
+		)
+	}
+}
+
+// Deleting a conversation deletes what it saved of the person's messages, and
+// only that: another conversation's copy of the same text stays.
+func TestRetiringASessionRemovesItsSavedMessages(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Tools.ReadFile.Enabled = true
-	// Under the tool limit, a message here is still a third of the threshold.
-	cfg.Agents.Defaults.ContextWindow = 100_000
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
+	t.Cleanup(al.Close)
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	const deleted, kept = "agent:main:deleted", "agent:main:kept"
+	for _, key := range []string{deleted, kept} {
+		if _, err := al.ProcessDirectWithChannel(context.Background(), full, key, "test", "chat1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := savedMessages.dir(cfg.Agents.Defaults.Workspace)
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("the two conversations saved %d files, want one each", len(entries))
+	}
+
+	sessions := al.GetRegistry().GetDefaultAgent().Sessions
+	deleter, ok := sessions.(interface{ DeleteSession(key string) error })
+	if !ok {
+		t.Fatal("fixture lacks session deletion")
+	}
+	remove := func() error { return deleter.DeleteSession(deleted) }
+	if err := al.RetireSession(t.Context(), deleted, remove); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("%d saved files left, want the kept conversation's only", len(entries))
+	}
+	stored := sessions.GetHistory(kept)
+	at := slices.IndexFunc(stored, func(m providers.Message) bool { return strings.Contains(m.Content, full[:32]) })
+	if at < 0 {
+		t.Fatal("the kept conversation lacks its message")
+	}
+	savedMessage(t, "kept conversation", stored[at].Content, full)
+}
+
+type aliasedSessions interface {
+	EnsureSessionMetadata(key string, scope *session.SessionScope, aliases []string)
+	DeleteSession(key string) error
+}
+
+func aliasedLoop(t *testing.T) (*AgentLoop, session.SessionStore, aliasedSessions, string) {
+	t.Helper()
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
 	t.Cleanup(al.Close)
 	sessions := al.GetRegistry().GetDefaultAgent().Sessions
+	store, ok := sessions.(aliasedSessions)
+	if !ok {
+		t.Fatalf("fixture store %T lacks aliases or deletion", sessions)
+	}
+	return al, sessions, store, savedMessages.dir(cfg.Agents.Defaults.Workspace)
+}
 
-	const sessionKey, turns = "agent:main:message-share", 12
-	cuts, kept := 0, 0
-	for turn := range turns {
-		message := fmt.Sprintf("message %02d ", turn) + strings.Repeat("lorem ipsum dolor sit amet, ", 3_500)
-		if _, err := al.ProcessDirectWithChannel(
-			context.Background(),
-			message,
-			sessionKey,
-			"test",
-			"chat1",
-		); err != nil {
+// A conversation deleted by an alias of its key loses what was saved under
+// the key its messages came in with. A removal that fails leaves the
+// conversation whole, so the retry by the same alias still finds the files.
+func TestRetiringASessionByAliasRemovesItsSavedMessages(t *testing.T) {
+	al, sessions, store, dir := aliasedLoop(t)
+	const canonical, alias = "agent:main:aliased", "agent:main:alias-of-aliased"
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	if _, err := al.ProcessDirectWithChannel(context.Background(), full, canonical, "test", "chat1"); err != nil {
+		t.Fatal(err)
+	}
+	store.EnsureSessionMetadata(canonical, nil, []string{alias})
+	if canonicalSessionKey(sessions, alias) != canonical {
+		t.Fatal("the alias does not resolve")
+	}
+	// A directory under a saved message's name cannot go while it holds a file;
+	// it sorts before the saved message, which must go all the same.
+	blocker := filepath.Join(dir, savedMessageStem(canonical)+"_.blocker")
+	if err := os.MkdirAll(filepath.Join(blocker, "held"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	retire := func() error {
+		return al.RetireSession(t.Context(), alias, func() error { return store.DeleteSession(alias) })
+	}
+
+	if err := retire(); err == nil {
+		t.Fatal("a saved message that could not be removed went unreported")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("%d entries left after the failure, want only the one in the way", len(entries))
+	}
+	if len(sessions.GetHistory(canonical)) == 0 {
+		t.Fatal("the conversation went before its saved messages")
+	}
+	if err := os.Remove(filepath.Join(blocker, "held")); err != nil {
+		t.Fatal(err)
+	}
+	if err := retire(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("%d saved entries outlived the conversation", len(entries))
+	}
+	if len(sessions.GetHistory(canonical)) != 0 {
+		t.Fatal("the conversation outlived its deletion")
+	}
+}
+
+// A conversation promoted from a legacy key saved its messages under that key
+// before: they go with it. The main session's are every agent's, and stay.
+func TestRetiringAPromotedConversationRemovesWhatItSavedBefore(t *testing.T) {
+	al, sessions, store, dir := aliasedLoop(t)
+	const legacy, canonical, mainSession = "agent:main:legacy-chat", "agent:main:promoted", "agent:main:main"
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	// The main session first: a direct conversation names it as an alias.
+	for _, key := range []string{mainSession, legacy} {
+		if _, err := al.ProcessDirectWithChannel(context.Background(), full, key, "test", "chat1"); err != nil {
 			t.Fatal(err)
 		}
-		waitForSummaries(t, al, sessionKey)
-		// A turn adds the message and its answer; fewer means the history was cut.
-		n := len(sessions.GetHistory(sessionKey))
-		if n < kept+2 {
-			cuts++
-		}
-		kept = n
 	}
-	if cuts > turns/3 {
-		t.Fatalf("the history was cut after %d of %d turns", cuts, turns)
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("saved %d files, want one per conversation", len(entries))
+	}
+	store.EnsureSessionMetadata(canonical, nil, []string{legacy, mainSession})
+	if len(sessions.GetHistory(canonical)) == 0 {
+		t.Fatal("the legacy conversation was not promoted")
+	}
+
+	remove := func() error { return store.DeleteSession(canonical) }
+	if err := al.RetireSession(t.Context(), canonical, remove); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), savedMessageStem(mainSession)+"_") {
+		t.Fatalf("saved files left: %v, want the main session's only", entries)
+	}
+}
+
+// A cron run saves its messages apart: each run has a key of its own, and its
+// files would otherwise prune a conversation's only full copy.
+func TestCronRunMessagesKeepTheirOwnQuota(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	ts := readerTurn(t)
+	ts.sessionKey = "agent:main:chat"
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	trimmed := al.boundUserMessage(ts, full)
+	for i := range maxSavedToolOutputs + 2 {
+		ts.sessionKey = fmt.Sprintf("agent:cron-job-%d", i)
+		al.boundUserMessage(ts, fmt.Sprintf("run %d ", i)+full)
+	}
+	savedMessage(t, "after the cron runs", trimmed, full)
+}
+
+// Notes the start or the end still show take no place among those repeated.
+func TestTrimmingRepeatsTheNotesOnlyTheOmittedPartHolds(t *testing.T) {
+	note := func(i int) string {
+		return fmt.Sprintf("[… 10 of this message's 20 characters omitted, too long for the conversation. "+
+			"The full message is saved at /saved/%d.txt: read it in parts with read_file …]", i)
+	}
+	var shown strings.Builder
+	for i := range maxEarlierMessageNotes + 1 {
+		shown.WriteString(note(i) + "\n")
+	}
+	middle := strings.Repeat("a", 100_000) + note(99) + note(0) + strings.Repeat("b", 100_000)
+	content := shown.String() + middle + " end"
+	over := oversized{total: utf8.RuneCountInString(content), path: "/saved/new.txt"}
+	got := trimMessage(content, over, 2*minMessageLimit)
+	if !strings.Contains(got, earlierNotePrefix+note(99)) {
+		t.Fatal("the note only the omitted part held was not repeated")
+	}
+	if n := strings.Count(got, earlierNotePrefix); n != 1 {
+		t.Fatalf("%d notes repeated, want the omitted one only", n)
+	}
+}
+
+// queueSubTurnResult stands for a subturn finishing while a tool runs.
+func queueSubTurnResult(ctx context.Context, result string) {
+	ts := turnStateFromContext(ctx)
+	if ts.pendingResults == nil {
+		ts.pendingResults = make(chan *tools.ToolResult, 4)
+	}
+	ts.pendingResults <- &tools.ToolResult{ForLLM: result}
+}
+
+// subTurnRespondHook answers for big_output, as a hook that responds does,
+// while a subturn finishes.
+type subTurnRespondHook struct {
+	result string
+	calls  atomic.Int32
+}
+
+func (h *subTurnRespondHook) BeforeTool(
+	ctx context.Context,
+	call *ToolCallHookRequest,
+) (*ToolCallHookRequest, HookDecision, error) {
+	n := int(h.calls.Add(1))
+	queueSubTurnResult(ctx, fmt.Sprintf("%s (%d)", h.result, n))
+	next := call.Clone()
+	next.HookResult = &tools.ToolResult{ForLLM: bigOutput(200_000, n)}
+	return next, HookDecision{Action: HookActionRespond}, nil
+}
+
+func (h *subTurnRespondHook) AfterTool(
+	_ context.Context,
+	result *ToolResultHookResponse,
+) (*ToolResultHookResponse, HookDecision, error) {
+	return result, HookDecision{Action: HookActionContinue}, nil
+}
+
+// A subturn result taken in after a tool is part of the active turn. Stored
+// in the session but not as the turn's, it hid where the turn starts: the
+// context retry then compacted the turn itself, request and tool result.
+func TestContextRetryKeepsATurnThatTookInASubTurnResult(t *testing.T) {
+	const subTurnResult = "the subturn read both reports"
+	for _, hooked := range []bool{false, true} {
+		name := map[bool]string{false: "after the tool runs", true: "after a hook answers for it"}[hooked]
+		t.Run(name, func(t *testing.T) {
+			cfg := windowedConfig(t)
+			cfg.Tools.MaxResultChars = 10_000_000
+			tool := &bigOutputTool{size: 200_000, onCall: func(ctx context.Context, _ int) {
+				queueSubTurnResult(ctx, subTurnResult)
+			}}
+			turn := newWindowedTurn(t, cfg, tool, 20_000)
+			hook := &subTurnRespondHook{result: subTurnResult}
+			if hooked {
+				if err := turn.al.MountHook(NamedHook("subturn-respond", hook)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const session = "sk_v1_subturn_retry"
+			turn.agent.KeepLastMessages = noPostTurnSummary
+			turn.run(t, session, "earlier question")
+			turn.provider.toolRounds = 1
+
+			turn.run(t, session, "take a snapshot")
+
+			if n := turn.tool.calls.Load() + hook.calls.Load(); n != 1 {
+				t.Fatalf("big_output answered %d times, want 1: the turn lost its own result and asked again", n)
+			}
+			history := turn.agent.Sessions.GetHistory(session)
+			if len(history) == 0 || history[0].Content != "earlier question" {
+				t.Fatal("the retry compacted the conversation")
+			}
+			calls := turn.provider.turnCalls()
+			last := calls[len(calls)-1]
+			if !slices.ContainsFunc(calls, func(c windowedCall) bool { return c.rejected }) {
+				t.Fatal("no call was refused: the test did not reach the context retry")
+			}
+			for _, want := range []string{"take a snapshot", subTurnResult} {
+				if last.rejected || !strings.Contains(last.content, want) {
+					t.Fatalf("the call after the retry lost %q", want)
+				}
+			}
+		})
+	}
+}
+
+// Subturn results that arrive during a batch join after the batch's last
+// result. Between two of them they split the batch, the history sent to the
+// model dropped it whole, and the retry ran the tools again.
+func TestSubTurnResultsJoinAfterTheWholeBatch(t *testing.T) {
+	const subTurnResult = "a subturn finished"
+	for _, hooked := range []bool{false, true} {
+		name := map[bool]string{false: "after the tools run", true: "after a hook answers for them"}[hooked]
+		t.Run(name, func(t *testing.T) {
+			cfg := windowedConfig(t)
+			cfg.Tools.MaxResultChars = 10_000_000
+			tool := &bigOutputTool{size: 200_000, onCall: func(ctx context.Context, n int) {
+				queueSubTurnResult(ctx, fmt.Sprintf("%s (%d)", subTurnResult, n))
+			}}
+			turn := newWindowedTurn(t, cfg, tool, 20_000)
+			hook := &subTurnRespondHook{result: subTurnResult}
+			if hooked {
+				if err := turn.al.MountHook(NamedHook("subturn-respond", hook)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const session = "sk_v1_subturn_batch"
+			turn.agent.KeepLastMessages = noPostTurnSummary
+			turn.run(t, session, "earlier question")
+			turn.provider.toolRounds, turn.provider.batch = 2, 2
+
+			turn.run(t, session, "take two snapshots")
+
+			if n := turn.tool.calls.Load() + hook.calls.Load(); n != 2 {
+				t.Fatalf("big_output answered %d times, want 2: the turn lost its batch and asked again", n)
+			}
+			history := turn.agent.Sessions.GetHistory(session)
+			at := slices.IndexFunc(history, func(m providers.Message) bool { return len(m.ToolCalls) == 2 })
+			if at < 0 || len(history) < at+5 {
+				t.Fatal("the batch and the two subturn results are not in the history")
+			}
+			for i, want := range []string{"tool", "tool", "(1)", "(2)"} {
+				got := history[at+1+i]
+				if got.Role != want && !strings.Contains(got.Content, want) {
+					t.Fatalf("message %d after the batch is a %s, want %q", i+1, got.Role, want)
+				}
+			}
+		})
+	}
+}
+
+// The tool definitions ride on every call: a large set leaves the call less
+// room than the threshold.
+func TestMessageLimitCountsTheToolDefinitions(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	registry := tools.NewToolRegistry()
+	registry.Register(describedTool{fakeTool{name: "described"}, strings.Repeat("d", 60_000)})
+	ts := &turnState{sessionKey: "agent:main:limit", agent: &AgentInstance{
+		ContextWindow:         65_536,
+		SummarizeTokenPercent: 90,
+		KeepLastMessages:      6,
+		MaxTokens:             32_768,
+		Sessions:              session.NewSessionManager(""),
+		Tools:                 registry,
+	}}
+	if got, want := al.messageLimit(ts, strings.Repeat("m", 19_500)), 58_982/8*5/2; got != want {
+		t.Fatalf("messageLimit = %d, want %d", got, want)
+	}
+}
+
+type describedTool struct {
+	fakeTool
+	description string
+}
+
+func (d describedTool) Description() string { return d.description }
+
+// The call carries the output reserve, the system prompt and the tools: a first
+// message the threshold has room for could still leave the call past the
+// window, and the turn failed refusing to drop its own messages.
+func TestAFirstMessageLeavesTheCallRoomInASmallWindow(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
+	cfg.Agents.Defaults.ContextWindow = 65_536
+	cfg.Agents.Defaults.MaxTokens = 32_768
+	cfg.Agents.Defaults.SummarizationThresholdPercent = 90
+	cfg.Agents.Defaults.KeepLastMessages = 6
+	provider := &windowedToolProvider{window: 65_536}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	t.Cleanup(al.Close)
+	// A tool set the size of a few connectors'.
+	al.RegisterTool(describedTool{fakeTool{name: "connector"}, strings.Repeat("d", 25_000)})
+
+	message := "start " + strings.Repeat("lorem ipsum dolor sit amet, ", 2_300) + " end"
+	if _, err := al.ProcessDirectWithChannel(
+		context.Background(),
+		message,
+		"agent:main:small",
+		"test",
+		"chat1",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(provider.turnCalls(), func(c windowedCall) bool { return c.rejected }) {
+		t.Fatal("a call went past the window")
+	}
+}
+
+// A session fed only messages past its window's share was cut after every
+// turn: what it kept already crossed the threshold. With many messages kept,
+// the whole ones filled what it kept, and it was cut turn after turn.
+func TestOversizedMessagesLetTheSessionStayBelowTheThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		window, percent, keep int
+		turns, message        int
+	}{
+		{"messages a third of the threshold", 100_000, 0, 0, 12, 98_000},
+		{"many kept messages, each three shares", 300_000, 50, 60, 80, 18_141},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.Tools.ReadFile.Enabled = true
+			cfg.Agents.Defaults.ContextWindow = tc.window
+			cfg.Agents.Defaults.SummarizationThresholdPercent = tc.percent
+			cfg.Agents.Defaults.KeepLastMessages = tc.keep
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
+			t.Cleanup(al.Close)
+			sessions := al.GetRegistry().GetDefaultAgent().Sessions
+
+			const sessionKey = "agent:main:message-share"
+			cuts, kept, lastCut := 0, 0, -2
+			for turn := range tc.turns {
+				message := fmt.Sprintf("message %02d ", turn) + strings.Repeat("x", tc.message)
+				if _, err := al.ProcessDirectWithChannel(
+					context.Background(),
+					message,
+					sessionKey,
+					"test",
+					"chat1",
+				); err != nil {
+					t.Fatal(err)
+				}
+				waitForSummaries(t, al, sessionKey)
+				// A turn adds the message and its answer; fewer means the history was cut.
+				n := len(sessions.GetHistory(sessionKey))
+				if n < kept+2 {
+					if lastCut == turn-1 {
+						t.Fatalf("the history was cut after turns %d and %d in a row", turn-1, turn)
+					}
+					cuts, lastCut = cuts+1, turn
+				}
+				kept = n
+			}
+			if cuts > tc.turns/3 {
+				t.Fatalf("the history was cut after %d of %d turns", cuts, tc.turns)
+			}
+		})
 	}
 }
