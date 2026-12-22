@@ -371,12 +371,9 @@ func elidedToolResultNote(e elidedToolResult) string {
 // toolResultExcerpt is the start and end of content within
 // newestBatchExcerptChars, or all of it when shorter.
 func toolResultExcerpt(content string, chars int) string {
-	if chars <= newestBatchExcerptChars {
-		return content
-	}
-	head := newestBatchExcerptChars * 2 / 3
-	start, end := toolshared.HeadAndTail(content, head, newestBatchExcerptChars-head)
-	return start + toolshared.OmittedOutputMarker(chars-newestBatchExcerptChars) + end
+	const head = newestBatchExcerptChars * 2 / 3
+	tail := newestBatchExcerptChars - head
+	return toolshared.KeepStartAndEnd(content, chars, head, tail, toolshared.OmittedOutputMarker)
 }
 
 // withElidedToolResults returns messages, whose active turn starts at

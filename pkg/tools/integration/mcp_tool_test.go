@@ -1254,6 +1254,54 @@ func TestMCPTool_Execute_OmittedPayloadIsSavedBelowInlineLimit(t *testing.T) {
 	}
 }
 
+// Embedded data decides whether the file is saved, never whether the text around
+// it is cut.
+func TestMCPTool_Execute_OmittedPayloadLeavesFittingTextWhole(t *testing.T) {
+	rows := strings.Repeat("a row of plain text, ", 2800) + "LAST ROW"
+	icon := "icon data:image/png;base64," + strings.Repeat("QUJD", 200)
+	for _, tc := range []struct {
+		name    string
+		rows    string
+		blocked bool // the artifact folder cannot be created
+		whole   bool
+	}{
+		{"fits inline", rows, false, true},
+		{"fits inline, not saved", rows, true, true},
+		{"past the inline limit", rows + rows, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &MockMCPManager{
+				callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+					return &mcp.CallToolResult{Content: []mcp.Content{
+						&mcp.TextContent{Text: tc.rows}, &mcp.TextContent{Text: icon},
+					}}, nil
+				},
+			}
+			workspace := t.TempDir()
+			if tc.blocked {
+				if err := os.WriteFile(filepath.Join(workspace, "artifacts"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mcpTool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
+			mcpTool.SetWorkspace(workspace)
+
+			got := sanitizeToolLLMContent(mcpTool.Execute(context.Background(), nil).ForLLM)
+
+			whole, cut := strings.Contains(got, tc.rows), strings.Contains(got, "only its start and end are shown")
+			if whole != tc.whole || cut == tc.whole {
+				t.Fatalf("whole text shown = %v, cut notice = %v, want whole %v: %.300q", whole, cut, tc.whole, got)
+			}
+			if !strings.HasPrefix(got, toolshared.TruncatedResultPrefix) || strings.Contains(got, "QUJDQUJD") {
+				t.Fatalf("want the notice and no payload, got %.300q", got)
+			}
+			if saved := strings.Contains(got, toolshared.SavedOutputPrefix); saved == tc.blocked {
+				t.Fatalf("path in the notice = %v, folder blocked = %v: %.300q", saved, tc.blocked, got)
+			}
+		})
+	}
+}
+
 func TestMCPTool_Execute_ExcerptKeepsLinksAndNotes(t *testing.T) {
 	half := strings.Repeat("a row of plain text, ", 2700)
 	manager := &MockMCPManager{
