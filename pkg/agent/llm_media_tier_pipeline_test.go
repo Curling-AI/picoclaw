@@ -222,13 +222,17 @@ func runTextTierTurn(t *testing.T, provider *scriptedTierProvider, turn tierTurn
 		t.Fatalf("Store: %v", err)
 	}
 
-	media := []string{ref}
+	attachment := ref
 	switch {
 	case turn.textOnly:
-		media = nil
+		attachment = ""
 	case turn.inline:
 		// Some channels hand the image over already inline.
-		media = []string{testImageDataURL}
+		attachment = testImageDataURL
+	}
+	media := make([]string, 0, 1+len(turn.media))
+	if attachment != "" {
+		media = append(media, attachment)
 	}
 	media = append(media, turn.media...)
 
@@ -590,18 +594,45 @@ func TestImageTurn_ModelThatReadsImagesGetsThemRaw(t *testing.T) {
 		direct    bool
 	}{
 		{"picked tier listed", tierTurn{tier: "sighted", vision: sighted}, false, "sighted-tier", true},
-		{"main model listed, no tier", tierTurn{noTier: true, vision: []string{"main-model"}}, false, "main-model", true},
-		{"image from load_image", tierTurn{tier: "sighted", vision: sighted, textOnly: true, loadImage: true},
-			true, "sighted-tier", true},
-		{"picked tier not listed", tierTurn{tier: "sighted", vision: []string{"text-tier"}}, false, "sighted-tier", false},
-		{"only the main model listed", tierTurn{tier: "sighted", vision: []string{"main-model"}}, false,
-			"sighted-tier", false},
-		{"fallback not listed", tierTurn{noTier: true, vision: []string{"main-model"}, fallbacks: []string{"text-tier"}},
-			false, "main-model", false},
-		{"cron model turn", tierTurn{noTier: true, vision: []string{"main-model"},
-			sessionKey: CronModelSessionPrefix + "job1"}, false, "main-model", false},
-		{"image plus audio", tierTurn{tier: "sighted", vision: sighted, media: []string{"data:audio/ogg;base64,AAAA"}},
-			false, "sighted-tier", false},
+		{
+			"main model listed, no tier",
+			tierTurn{noTier: true, vision: []string{"main-model"}},
+			false,
+			"main-model",
+			true,
+		},
+		{
+			"image from load_image",
+			tierTurn{tier: "sighted", vision: sighted, textOnly: true, loadImage: true},
+			true, "sighted-tier", true,
+		},
+		{
+			"picked tier not listed",
+			tierTurn{tier: "sighted", vision: []string{"text-tier"}},
+			false,
+			"sighted-tier",
+			false,
+		},
+		{
+			"only the main model listed",
+			tierTurn{tier: "sighted", vision: []string{"main-model"}},
+			false,
+			"sighted-tier", false,
+		},
+		{
+			"fallback not listed",
+			tierTurn{noTier: true, vision: []string{"main-model"}, fallbacks: []string{"text-tier"}},
+			false, "main-model", false,
+		},
+		{"cron model turn", tierTurn{
+			noTier: true, vision: []string{"main-model"},
+			sessionKey: CronModelSessionPrefix + "job1",
+		}, false, "main-model", false},
+		{
+			"image plus audio",
+			tierTurn{tier: "sighted", vision: sighted, media: []string{"data:audio/ogg;base64,AAAA"}},
+			false, "sighted-tier", false,
+		},
 		{"no env", tierTurn{tier: "sighted"}, false, "sighted-tier", false},
 	}
 	for _, tc := range cases {
@@ -675,7 +706,11 @@ func TestImageTurn_DeclaredModelThatRefusesImagesGetsTheDescription(t *testing.T
 		tool:       "load_image",
 		toolRounds: 1,
 	}
-	if _, err := runTextTierTurn(t, provider, tierTurn{inline: true, loadImage: true, vision: []string{"text-tier"}}); err != nil {
+	if _, err := runTextTierTurn(
+		t,
+		provider,
+		tierTurn{inline: true, loadImage: true, vision: []string{"text-tier"}},
+	); err != nil {
 		t.Fatalf("processMessage after load_image: %v", err)
 	}
 	calls = provider.turnCalls()
