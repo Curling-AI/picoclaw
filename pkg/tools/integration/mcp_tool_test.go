@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -836,11 +837,11 @@ func TestMCPTool_Execute_LargeBase64TextArtifactPreservesRawPayload(t *testing.T
 
 	result := mcpTool.Execute(context.Background(), nil)
 
-	if !strings.Contains(result.ForLLM, "saved as a local artifact") {
+	if !strings.Contains(result.ForLLM, "saved in full as a local artifact") {
 		t.Fatalf("expected artifact note, got %q", result.ForLLM)
 	}
-	if result.ForLLM == largeBase64OmittedMessage {
-		t.Fatalf("expected artifact note instead of sanitized base64 placeholder")
+	if strings.Contains(result.ForLLM, "QUJD") {
+		t.Fatalf("expected the base64 payload to stay out of the excerpt, got %q", result.ForLLM)
 	}
 	if len(result.ArtifactTags) != 1 {
 		t.Fatalf("expected 1 artifact tag, got %d", len(result.ArtifactTags))
@@ -862,7 +863,7 @@ func TestMCPTool_Execute_LargeBase64TextArtifactPreservesRawPayload(t *testing.T
 
 func TestMCPTool_Execute_LargeTextStoredAsArtifact(t *testing.T) {
 	workspace := t.TempDir()
-	largeText := strings.Repeat("This is a large MCP text payload.\n", 800)
+	largeText := "FIRST " + strings.Repeat("This is a large MCP text payload.\n", 4000) + "LAST"
 	manager := &MockMCPManager{
 		callToolFunc: func(ctx context.Context, serverName, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{
@@ -878,10 +879,13 @@ func TestMCPTool_Execute_LargeTextStoredAsArtifact(t *testing.T) {
 
 	result := mcpTool.Execute(context.Background(), nil)
 
-	if strings.Contains(result.ForLLM, "This is a large MCP text payload") {
-		t.Fatalf("expected large MCP text to be omitted from ForLLM, got %q", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "FIRST ") || !strings.Contains(result.ForLLM, "LAST") {
+		t.Fatalf("expected the start and the end in ForLLM, got %q", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "saved as a local artifact") {
+	if n := utf8.RuneCountInString(result.ForLLM); n > largeTextExcerptRunes+500 {
+		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
+	}
+	if !strings.Contains(result.ForLLM, "saved in full as a local artifact") {
 		t.Fatalf("expected artifact note, got %q", result.ForLLM)
 	}
 	if len(result.ArtifactTags) != 1 {
@@ -927,19 +931,19 @@ func TestMCPTool_Execute_CustomInlineTextThreshold(t *testing.T) {
 	if len(result.ArtifactTags) != 1 {
 		t.Fatalf("expected custom threshold to persist artifact, got %+v", result)
 	}
-	if strings.Contains(result.ForLLM, "small custom threshold text") {
-		t.Fatalf("expected text to be omitted from ForLLM, got %q", result.ForLLM)
+	if n := strings.Count(result.ForLLM, "small custom threshold text"); n > 1 {
+		t.Fatalf("expected the excerpt to stay within the custom threshold, got %q", result.ForLLM)
 	}
 }
 
-func TestMCPTool_Execute_LargeTextArtifactFailureStillOmitsContext(t *testing.T) {
+func TestMCPTool_Execute_LargeTextArtifactFailureKeepsExcerpt(t *testing.T) {
 	workspaceRoot := t.TempDir()
 	workspaceFile := filepath.Join(workspaceRoot, "not-a-directory")
 	if err := os.WriteFile(workspaceFile, []byte("x"), 0o600); err != nil {
 		t.Fatalf("failed to create workspace file: %v", err)
 	}
 
-	largeText := strings.Repeat("This is a large MCP text payload.\n", 800)
+	largeText := "FIRST " + strings.Repeat("This is a large MCP text payload.\n", 4000) + "LAST"
 	manager := &MockMCPManager{
 		callToolFunc: func(ctx context.Context, serverName, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{
@@ -955,8 +959,11 @@ func TestMCPTool_Execute_LargeTextArtifactFailureStillOmitsContext(t *testing.T)
 
 	result := mcpTool.Execute(context.Background(), nil)
 
-	if strings.Contains(result.ForLLM, "This is a large MCP text payload") {
-		t.Fatalf("expected large MCP text to be omitted from ForLLM, got %q", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "FIRST ") || !strings.Contains(result.ForLLM, "LAST") {
+		t.Fatalf("expected the start and the end in ForLLM, got %q", result.ForLLM)
+	}
+	if n := utf8.RuneCountInString(result.ForLLM); n > largeTextExcerptRunes+500 {
+		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
 	}
 	if !strings.Contains(result.ForLLM, "artifact persistence failed") {
 		t.Fatalf("expected persistence failure note, got %q", result.ForLLM)
@@ -967,7 +974,7 @@ func TestMCPTool_Execute_LargeTextArtifactFailureStillOmitsContext(t *testing.T)
 }
 
 func TestMCPTool_Execute_WhitespaceWorkspaceDisablesArtifactPersistence(t *testing.T) {
-	largeText := strings.Repeat("This is a large MCP text payload.\n", 800)
+	largeText := "FIRST " + strings.Repeat("This is a large MCP text payload.\n", 4000) + "LAST"
 	manager := &MockMCPManager{
 		callToolFunc: func(ctx context.Context, serverName, toolName string, arguments map[string]any) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{
@@ -1133,5 +1140,48 @@ func TestMCPTool_Parameters_NormalizesProviderRejectedShapes(t *testing.T) {
 	}
 	if after, _ := json.Marshal(schema); string(after) != string(original) {
 		t.Fatalf("server schema was mutated: %s", after)
+	}
+}
+
+func TestMCPTool_Execute_DefaultLimitBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		runes    int
+		artifact bool
+	}{
+		{"at the limit stays inline", 80 * 1024, false},
+		{"one past the limit is excerpted", 80*1024 + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.Repeat("é", tc.runes)
+			manager := &MockMCPManager{
+				callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+				},
+			}
+			mcpTool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
+			mcpTool.SetWorkspace(t.TempDir())
+
+			result := mcpTool.Execute(context.Background(), nil)
+
+			if got := len(result.ArtifactTags) == 1; got != tc.artifact {
+				t.Fatalf("artifact saved = %v, want %v", got, tc.artifact)
+			}
+			if !tc.artifact && result.ForLLM != text {
+				t.Fatal("expected the whole text inline")
+			}
+			if !utf8.ValidString(result.ForLLM) {
+				t.Fatal("expected the excerpt to cut between runes")
+			}
+		})
+	}
+}
+
+func TestExcerptStartAndEnd(t *testing.T) {
+	if got := excerptStartAndEnd("12345678", 8); got != "12345678" {
+		t.Fatalf("text that fits changed: %q", got)
+	}
+	if got, want := excerptStartAndEnd("áb3456789ç", 8), "áb3456\n[... 2 characters omitted ...]\n9ç"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

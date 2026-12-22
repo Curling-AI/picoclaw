@@ -80,7 +80,11 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 	t.runtimeEvents = eventBus
 }
 
-const maxMCPInlineTextRunes = 16 * 1024
+const (
+	maxMCPInlineTextRunes = 80 * 1024
+	// Enough of a larger result to see its structure, or whether it answers.
+	largeTextExcerptRunes = 8 * 1024
+)
 
 // sanitizeIdentifierComponent normalizes a string so it can be safely used
 // as part of a tool/function identifier for downstream providers.
@@ -576,7 +580,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText); artifactResult != nil {
+	if artifactResult := t.persistLargeTextArtifact(rawText, forLLM); artifactResult != nil {
 		artifactResult.Media = mediaRefs
 		return artifactResult
 	}
@@ -588,7 +592,9 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 	return result
 }
 
-func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
+// persistLargeTextArtifact saves text past the inline limit and returns an
+// excerpt of llmText, its sanitized form, or nil when text fits.
+func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
@@ -598,6 +604,8 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 	if text == "" || size <= limit || t.workspace == "" {
 		return nil
 	}
+
+	excerpt := excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes))
 
 	// A subdirectory of artifacts/, not a parallel ".artifacts" (seucaranguejo
 	// fork). Two directories served the same purpose, and the hidden one was
@@ -610,7 +618,7 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 	// directories, so `mcp/` never shows up among the deliverables.
 	dir := filepath.Join(t.workspace, "artifacts", "mcp")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	// TODO: Add lifecycle cleanup/retention for MCP artifact files. Now that
 	// they persist, the pod restart is no longer the accidental garbage
@@ -623,29 +631,31 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 	)
 	tmpFile, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	path := tmpFile.Name()
 	if _, err = tmpFile.WriteString(text); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	if err = tmpFile.Close(); err != nil {
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 
 	return &ToolResult{
 		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars); omitted from model context and saved as a local artifact.]",
+			"[MCP returned a large text result (%d chars), saved in full as a local artifact. Below is an excerpt; "+
+				"for the rest, read the file with read_file or filter it with exec.]\n\n%s\n",
 			size,
+			excerpt,
 		),
 		ArtifactTags: []string{"[file:" + path + "]"},
 	}
 }
 
-func (t *MCPTool) largeTextArtifactFallback(text string, err error) *ToolResult {
+func (t *MCPTool) largeTextArtifactFallback(text, excerpt string, err error) *ToolResult {
 	size := utf8.RuneCountInString(text)
 	logger.WarnCF("tool", "Failed to persist large MCP text artifact", map[string]any{
 		"server": t.serverName,
@@ -655,10 +665,25 @@ func (t *MCPTool) largeTextArtifactFallback(text string, err error) *ToolResult 
 	})
 	return &ToolResult{
 		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars); omitted from model context because artifact persistence failed.]",
+			"[MCP returned a large text result (%d chars); artifact persistence failed, so only this excerpt is available. "+
+				"Narrow the request to see the rest.]\n\n%s",
 			size,
+			excerpt,
 		),
 	}
+}
+
+// excerptStartAndEnd keeps the first three quarters and the last quarter of
+// limit runes of text, or all of it when it fits.
+func excerptStartAndEnd(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	head := limit * 3 / 4
+	tail := limit - head
+	return fmt.Sprintf("%s\n[... %d characters omitted ...]\n%s",
+		string(runes[:head]), len(runes)-limit, string(runes[len(runes)-tail:]))
 }
 
 func (t *MCPTool) storeEmbeddedResource(ctx context.Context, content *mcp.EmbeddedResource) (string, string, string) {
