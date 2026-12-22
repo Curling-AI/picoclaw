@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +61,7 @@ type scriptedTierProvider struct {
 	visionCallErr   error  // returned by every full (non-delegation) call to the vision model
 	window          int    // when set, text-tier rejects calls estimated above it
 	imageErr        error  // returned by every turn call that carries an image
+	acceptedImage   string // an image imageErr spares: the call carries another one or none
 	toolRounds      int    // turn calls answered with a tool call before the answer
 	tool            string // the tool those calls ask for; empty is read_file
 	missing         string // the model the gateway no longer has (404 model_not_found)
@@ -100,7 +103,9 @@ func (p *scriptedTierProvider) Chat(
 		return nil, &common.HTTPError{StatusCode: 404, ErrorCode: "model_not_found", FallbackTier: "flash"}
 	case model == "vision-model" && p.visionCallErr != nil:
 		return nil, p.visionCallErr
-	case p.imageErr != nil && call.media:
+	case p.imageErr != nil && slices.ContainsFunc(messages, func(m providers.Message) bool {
+		return slices.ContainsFunc(m.Media, func(ref string) bool { return ref != p.acceptedImage })
+	}):
 		return nil, p.imageErr
 	case p.toolRounds > 0:
 		p.toolRounds--
@@ -940,5 +945,49 @@ func TestImageTurn_DeclaredModelRefusalReadAsContextGetsTheDescription(t *testin
 				t.Fatalf("%s, listed=%v: answering call media=%v, want the description", name, listed, last.media)
 			}
 		}
+	}
+}
+
+// Another image inline in the history, from an earlier turn, which the model
+// reads; the current one it refuses for its size. The call goes back to it
+// described, with the older image still raw, as it does without the list.
+// (seucaranguejo fork)
+func TestImageTurn_DeclaredModelRefusalWithAnotherImageInTheHistory(t *testing.T) {
+	const description = "a bar chart of monthly sales"
+	const earlier = "data:image/png;base64,c21hbGwgaW1hZ2U="
+	tooLarge := errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":" +
+		"\"messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 7032940 bytes > 5242880 bytes\"}}")
+	var answering [2]scriptedCall
+	for i, vision := range [][]string{nil, {"sighted-tier"}} {
+		provider := &scriptedTierProvider{visionResp: description, imageErr: tooLarge, acceptedImage: earlier}
+		resp, err := runTextTierTurn(
+			t,
+			provider,
+			tierTurn{tier: "sighted", vision: vision, history: []providers.Message{
+				{Role: "user", Content: "and this one?", Media: []string{earlier}},
+				{Role: "assistant", Content: "a small icon"},
+			}},
+		)
+		if err != nil || resp != "answered by sighted-tier" {
+			t.Fatalf("vision=%v: resp=%q err=%v, want the tier to answer", vision, resp, err)
+		}
+		calls := provider.turnCalls()
+		answering[i] = calls[len(calls)-1]
+		if !answering[i].media || !strings.Contains(answering[i].content, description) {
+			t.Fatalf("vision=%v: answering call media=%v, want the older image raw and the description",
+				vision, answering[i].media)
+		}
+	}
+	// Each run has its own workspace; the conversation from the earlier turn on is the same.
+	conversation := func(c scriptedCall) string {
+		start := strings.Index(c.content, "and this one?")
+		if start < 0 {
+			t.Fatalf("answering call lost the current turn: %s", c.content)
+		}
+		return regexp.MustCompile(`\S*/chart\.png`).ReplaceAllString(c.content[start:], "chart.png")
+	}
+	if answering[0].model != answering[1].model || conversation(answering[0]) != conversation(answering[1]) {
+		t.Fatalf("answering call with the list:\n%s\nwithout it:\n%s\nwant the same",
+			conversation(answering[1]), conversation(answering[0]))
 	}
 }

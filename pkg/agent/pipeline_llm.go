@@ -666,15 +666,17 @@ func (p *Pipeline) CallLLM(
 			// Before the invalid-image check, which would settle the images
 			// unread without asking the vision model. The memo also settles a
 			// copy of an image in the history. Still on the same model with the
-			// images raw, the call goes on below, as it would without the list.
-			// (seucaranguejo fork)
+			// current turn's images raw, the call goes on below, as it would
+			// without the list; another image of the history is not this
+			// decision's. (seucaranguejo fork)
 			exec.directImagesRefused = true
 			from := exec.activeModel
 			if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
 				err = rerouteErr
 				break
 			}
-			if resend := callView(exec.callMessages); exec.activeModel != from || !hasRawImages(resend) {
+			if resend := callView(exec.callMessages); exec.activeModel != from ||
+				!hasRawImages(currentTurnMessages(resend, exec.currentTurnStart)) {
 				resendWith(
 					retry+1,
 					"vision_unsupported",
