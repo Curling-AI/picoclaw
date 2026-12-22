@@ -84,6 +84,9 @@ const (
 	maxMCPInlineTextRunes = 80 * 1024
 	// Enough of a larger result to see its structure, or whether it answers.
 	largeTextExcerptRunes = 8 * 1024
+	// A payload the sanitizer cut is saved past this size even when it fits
+	// inline: the file is the only place left with it.
+	omittedPayloadSaveRunes = 16 * 1024
 )
 
 // sanitizeIdentifierComponent normalizes a string so it can be safely used
@@ -593,7 +596,8 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 }
 
 // persistLargeTextArtifact saves text past the inline limit and returns an
-// excerpt of llmText, its sanitized form, or nil when text fits.
+// excerpt of llmText, its sanitized form, or nil when text fits. Text that fits
+// but lost its payload to the sanitizer is saved too.
 func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
@@ -601,6 +605,9 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 		limit = maxMCPInlineTextRunes
 	}
 	size := utf8.RuneCountInString(text)
+	if payloadOmitted(llmText) {
+		limit = min(limit, omittedPayloadSaveRunes)
+	}
 	if text == "" || size <= limit || t.workspace == "" {
 		return nil
 	}
@@ -661,6 +668,10 @@ func (t *MCPTool) largeTextArtifactFallback(text, excerpt string, err error) *To
 		"error":  err.Error(),
 	})
 	return &ToolResult{ForLLM: toolshared.TruncatedResultNotice(size, "") + excerpt}
+}
+
+func payloadOmitted(llmText string) bool {
+	return strings.Contains(llmText, largeBase64OmittedMessage) || strings.Contains(llmText, inlineMediaOmittedMessage)
 }
 
 // excerptStartAndEnd keeps the first three quarters and the last quarter of

@@ -1203,3 +1203,51 @@ func TestMCPTool_Execute_DenseExcerptKeepsNotice(t *testing.T) {
 		t.Fatalf("the registry's sanitizing dropped the notice: %q", got)
 	}
 }
+
+// The sanitizer replaces these payloads with a note, so past the size that
+// always saved them the file is the only copy the model can reach.
+func TestMCPTool_Execute_OmittedPayloadIsSavedBelowInlineLimit(t *testing.T) {
+	payload := strings.Repeat("QUJD", 5000)
+	dataURL := "chart data:image/png;base64," + payload
+	text := func(s string) mcp.Content { return &mcp.TextContent{Text: s} }
+	for _, tc := range []struct {
+		name    string
+		content []mcp.Content
+		saved   string // "" when no file is expected
+	}{
+		{"base64", []mcp.Content{text(payload)}, payload},
+		{"base64 next to text", []mcp.Content{text("report"), text(payload)}, "report\n" + payload},
+		{"data URL", []mcp.Content{text(dataURL)}, dataURL},
+		{"embedded resource", []mcp.Content{&mcp.EmbeddedResource{
+			Resource: &mcp.ResourceContents{URI: "file:///a.txt", MIMEType: "text/plain", Text: payload},
+		}}, payload},
+		{"plain text", []mcp.Content{text(strings.Repeat("a row of text, ", 2000))}, ""},
+		{"small base64", []mcp.Content{text(strings.Repeat("QUJD", 1000))}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &MockMCPManager{
+				callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+					return &mcp.CallToolResult{Content: tc.content}, nil
+				},
+			}
+			mcpTool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
+			mcpTool.SetWorkspace(t.TempDir())
+
+			result := mcpTool.Execute(context.Background(), nil)
+
+			if got, want := len(result.ArtifactTags) == 1, tc.saved != ""; got != want {
+				t.Fatalf("artifact saved = %v, want %v: %.300q", got, want, result.ForLLM)
+			}
+			if tc.saved == "" {
+				return
+			}
+			path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+			if data, err := os.ReadFile(path); err != nil || string(data) != tc.saved {
+				t.Fatalf("saved %d bytes (err %v), want the raw %d", len(data), err, len(tc.saved))
+			}
+			if !strings.Contains(result.ForLLM, path) || strings.Contains(result.ForLLM, "QUJDQUJD") {
+				t.Fatalf("want the path and no payload, got %.300q", result.ForLLM)
+			}
+		})
+	}
+}
