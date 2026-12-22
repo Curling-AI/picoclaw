@@ -236,8 +236,8 @@ func TestLostLockStopsAPrune(t *testing.T) {
 
 			removed, err := a.PruneEmptySessions(time.Minute, time.Now().Add(time.Hour), nil)
 			if !errors.Is(err, ErrSessionLockLost) || len(removed) != 0 || *checks != c.nth || hooked != c.hooked {
-				t.Fatalf("PruneEmptySessions = %v, %v after %d Checks and %d hooks; want ErrSessionLockLost at check %d, after %d",
-					removed, err, *checks, hooked, c.nth, c.hooked)
+				t.Fatalf("PruneEmptySessions = %v, %v after %d Checks and %d hooks; "+
+					"want ErrSessionLockLost at check %d, after %d", removed, err, *checks, hooked, c.nth, c.hooked)
 			}
 			requireSessionKept(t, a, dir, key)
 		})
