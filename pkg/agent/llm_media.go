@@ -373,6 +373,11 @@ func (p *Pipeline) routeCronModelTurn(ts *turnState, exec *turnExecution) error 
 // the routers that enforce a CAPABILITY (vision, cron) run before the user's
 // tier, which is only a preference. (seucaranguejo fork)
 func (p *Pipeline) routeTurnModel(ctx context.Context, ts *turnState, exec *turnExecution) error {
+	// Ahead of delegation, which would turn the images into text: a model that
+	// reads them gets them as they are.
+	if direct, err := p.routeImagesDirect(ts, exec); err != nil || direct {
+		return err
+	}
 	// Auto-delegation: for image turns, prefer a bounded vision sub-call over
 	// swapping the whole turn to the vision model. Falls back to routeMediaTurn's
 	// swap when disabled or when nothing was delegated.

@@ -79,3 +79,37 @@ func TestMessagesContainCurrentTurnMediaTurn_DocumentsDoNotRoute(t *testing.T) {
 		}
 	}
 }
+
+// Only a turn whose loaded media is all images goes raw to a model that reads
+// them: audio and video still need the vision model. (seucaranguejo fork)
+func TestImagesOnlyMedia(t *testing.T) {
+	img := "data:image/png;base64,AAAA"
+	cases := []struct {
+		name string
+		msgs []providers.Message
+		want bool
+	}{
+		{"user image", []providers.Message{{Role: "user", Media: []string{img}}}, true},
+		{"tool image follow-up", []providers.Message{
+			{Role: "tool", Content: "Image loaded: print.png"},
+			{Role: "user", Content: toolImageFollowUpPlaceholder, Media: []string{img}},
+		}, true},
+		{"image plus document", []providers.Message{
+			{Role: "user", Media: []string{"/ws/uploads/doc.docx", img}},
+		}, true},
+		{"image plus audio", []providers.Message{
+			{Role: "user", Media: []string{img, "data:audio/ogg;base64,AAAA"}},
+		}, false},
+		{"image plus audio path", []providers.Message{
+			{Role: "user", Media: []string{img, "/ws/uploads/nota-de-voz.ogg"}},
+		}, false},
+		{"video", []providers.Message{{Role: "user", Media: []string{"data:video/mp4;base64,AAAA"}}}, false},
+		{"path tag only", []providers.Message{userPromptMessage("veja [image:/ws/uploads/print.png]", nil)}, false},
+		{"no media", []providers.Message{{Role: "user", Content: "oi"}}, false},
+	}
+	for _, tc := range cases {
+		if got := imagesOnlyMedia(tc.msgs); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -661,6 +661,20 @@ func (p *Pipeline) CallLLM(
 			}
 		}
 
+		if exec.directImages && !exec.directImagesRefused && isVisionUnsupportedError(err) {
+			// VisionModels said this model reads images, and it does not: the
+			// turn's images go through the description from here on, this call
+			// included. (seucaranguejo fork)
+			exec.directImagesRefused = true
+			if outcome, delegateErr := p.delegateMediaTurn(turnCtx, ts, exec); delegateErr == nil &&
+				outcome == delegationDone {
+				resendWith(retry+1, "vision_unsupported",
+					"Model declared to read images refused them; retrying with their description", exec.callMessages)
+				retry--
+				continue
+			}
+		}
+
 		if hasMediaRefs(exec.callMessages) && isVisionUnsupportedError(err) {
 			onImageModel := len(ts.agent.ImageCandidates) > 0 &&
 				sameCandidateSet(exec.activeCandidates, ts.agent.ImageCandidates)

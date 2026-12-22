@@ -443,6 +443,12 @@ type AgentDefaults struct {
 	// Decisions API, such as whether a reply stopped on a step it only promised.
 	// Empty turns those checks off. (seucaranguejo fork)
 	DecisionModel string `json:"decision_model,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_DECISION_MODEL"`
+	// VisionModels are the model_names that read images: a call they all
+	// answer gets the images as they are, without the image_model's
+	// description. Env-only, like TelegramSettings.NoPoll: an older pod
+	// CrashLoops on an unknown config.json field and ignores an unknown env.
+	// (seucaranguejo fork)
+	VisionModels []string `json:"-" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MODELS"`
 	// ImageContextWindow is the context window of the image/vision model, which is
 	// usually far smaller than the main model's (glm-4.6v 128K vs glm-5.2 1M). When
 	// a media turn routes to the image model, compaction targets this budget so a

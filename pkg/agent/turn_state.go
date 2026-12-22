@@ -239,6 +239,12 @@ type turnExecution struct {
 	// refused this turn, or any model refused as invalid. They become unreadableImageNote in every later call
 	// instead of going back to any model. (seucaranguejo fork)
 	unreadableImages map[string]struct{}
+	// directImages: this call sends its images raw to a model VisionModels
+	// names (routeImagesDirect). directImagesRefused: that model refused them,
+	// and the turn's images go through the vision model's description from then
+	// on. (seucaranguejo fork)
+	directImages        bool
+	directImagesRefused bool
 
 	// LLM call per-iteration state
 	response            *providers.LLMResponse
