@@ -591,7 +591,10 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText, strings.Join(textParts, "\n")); artifactResult != nil {
+	// The registry sanitizes the joined text, where small blocks can add up to a
+	// payload none of them is alone.
+	safeText := sanitizeToolLLMContent(strings.Join(textParts, "\n"))
+	if artifactResult := t.persistLargeTextArtifact(rawText, safeText); artifactResult != nil {
 		if len(noteParts) > 0 {
 			artifactResult.ForLLM += "\n\n" + strings.Join(noteParts, "\n")
 		}
