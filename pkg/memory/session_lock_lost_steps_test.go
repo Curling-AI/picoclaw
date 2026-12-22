@@ -260,6 +260,10 @@ func TestLostLockStopsTheHookOfAClear(t *testing.T) {
 	if err := a.ClearHistory(t.Context(), key); !errors.Is(err, ErrSessionLockLost) || *checks != 4 {
 		t.Fatalf("ClearHistory = %v after %d Checks, want ErrSessionLockLost at the fourth", err, *checks)
 	}
+	// The fourth Check is the hook's only if the write before it went through.
+	if history, err := a.GetHistory(t.Context(), key); err != nil || len(history) != 0 {
+		t.Fatalf("after the lost clear: %d messages, err %v; want the empty history written", len(history), err)
+	}
 }
 
 // The store runs sessionlock's real Check: its fsync failing, as after a lost

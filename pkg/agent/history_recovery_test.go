@@ -28,7 +28,7 @@ func TestSessionStoreHistoryRecoveryIsolatesBrokenSession(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	backend := initSessionStore(dir)
+	backend := initSessionStore(dir, nil)
 	jsonl, ok := backend.(*session.JSONLBackend)
 	if !ok {
 		t.Fatalf("one broken journal replaced the whole JSONL backend with %T", backend)

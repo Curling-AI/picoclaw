@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -56,56 +55,75 @@ func TestClearHistory_RunsTheBeforeDeleteHookOnceTheHistoryIsEmpty(t *testing.T)
 	}
 }
 
+// projections are the two stores a prune runs in: without a public history
+// projection, and with the one the gateway installs, whose cleanup sends every
+// removal through a deletion intent.
+var projections = map[string]bool{"without public projection": false, "with public projection": true}
+
+func projectedStore(t *testing.T, projected bool) *JSONLStore {
+	t.Helper()
+	store := newTestStore(t)
+	if projected {
+		store.SetPublicHistoryProjector(&publicCleanupFixture{})
+	}
+	return store
+}
+
 // The boot sweep removes an empty session's files only after the hook: a
 // failure keeps the session, and the next sweep runs the hook again.
 func TestPruneEmptySessions_RunsTheBeforeDeleteHookBeforeTheFilesGo(t *testing.T) {
-	store := newTestStore(t)
-	const key = "agent:main:web-cleared"
-	seedGhost(t, store, key)
-	age(t, store, key, 2*ghostIdle)
-	var ran []string
-	store.SetBeforeDelete(failingOnce(&ran))
-	keep := func(SessionMeta) error { return nil }
+	for name, projected := range projections {
+		t.Run(name, func(t *testing.T) {
+			store := projectedStore(t, projected)
+			const key = "agent:main:web-cleared"
+			seedGhost(t, store, key)
+			age(t, store, key, 2*ghostIdle)
+			var ran []string
+			store.SetBeforeDelete(failingOnce(&ran))
+			keep := func(SessionMeta) error { return nil }
 
-	if removed, err := store.PruneEmptySessions(ghostIdle, time.Now(), keep); err == nil || len(removed) != 0 {
-		t.Fatalf("a sweep whose hook failed removed %v, err %v", removed, err)
-	}
-	if !fileExists(store.metaPath(key)) {
-		t.Fatal("the failed hook let the session go")
-	}
-	removed, err := store.PruneEmptySessions(ghostIdle, time.Now(), keep)
-	if err != nil || !slices.Equal(removed, []string{key}) {
-		t.Fatalf("retry removed %v, err %v", removed, err)
-	}
-	if want := []string{key, key}; !slices.Equal(ran, want) {
-		t.Fatalf("the hook ran for %v, want %v", ran, want)
+			if removed, err := store.PruneEmptySessions(ghostIdle, time.Now(), keep); err == nil || len(removed) != 0 {
+				t.Fatalf("a sweep whose hook failed removed %v, err %v", removed, err)
+			}
+			if !fileExists(store.metaPath(key)) {
+				t.Fatal("the failed hook let the session go")
+			}
+			removed, err := store.PruneEmptySessions(ghostIdle, time.Now(), keep)
+			if err != nil || !slices.Equal(removed, []string{key}) {
+				t.Fatalf("retry removed %v, err %v", removed, err)
+			}
+			if want := []string{key, key}; !slices.Equal(ran, want) {
+				t.Fatalf("the hook ran for %v, want %v", ran, want)
+			}
+		})
 	}
 }
 
-// A cron run pruned for its age takes what the hook removes, and a failure
-// keeps the run for the next sweep; a conversation is never hooked.
-func TestPruneCronRuns_RunsTheBeforeDeleteHookForEachRunRemoved(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewJSONLStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const run = "agent_cron-job1-old"
-	writeSession(t, dir, run, 30*24*time.Hour)
-	writeSession(t, dir, "sk_v1_conversation", 365*24*time.Hour)
-	var ran []string
-	store.SetBeforeDelete(failingOnce(&ran))
+// A cron run pruned for its age takes what the hook removes, and the retention
+// does not wait on a failing hook; a conversation is never hooked.
+func TestPruneCronRuns_RunsTheBeforeDeleteHookAndDoesNotWaitOnIt(t *testing.T) {
+	for name, projected := range projections {
+		t.Run(name, func(t *testing.T) {
+			store := projectedStore(t, projected)
+			const run, conversation = "agent:cron-job1-old", "sk_v1_conversation"
+			for _, key := range []string{run, conversation} {
+				if err := store.AddMessage(t.Context(), key, "user", "hello"); err != nil {
+					t.Fatal(err)
+				}
+				age(t, store, key, 30*24*time.Hour)
+			}
+			var ran []string
+			store.SetBeforeDelete(failingOnce(&ran))
 
-	if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 {
-		t.Fatalf("a sweep whose hook failed removed %d runs", removed)
-	}
-	if !exists(t, filepath.Join(dir, run+".meta.json")) {
-		t.Fatal("the failed hook let the run go")
-	}
-	if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 1 {
-		t.Fatalf("retry removed %d, err %v", removed, err)
-	}
-	if want := []string{run, run}; !slices.Equal(ran, want) {
-		t.Fatalf("the hook ran for %v, want %v", ran, want)
+			if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 1 {
+				t.Fatalf("PruneCronRuns removed %d, err %v; want the run despite the failed hook", removed, err)
+			}
+			if fileExists(store.metaPath(run)) || !fileExists(store.metaPath(conversation)) {
+				t.Fatal("the sweep kept the run or removed the conversation")
+			}
+			if want := []string{run}; !slices.Equal(ran, want) {
+				t.Fatalf("the hook ran for %v, want %v", ran, want)
+			}
+		})
 	}
 }

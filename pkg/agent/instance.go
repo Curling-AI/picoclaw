@@ -195,19 +195,20 @@ func newAgentInstance(
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
+	// A deleted, cleared or pruned conversation takes the full messages saved
+	// under each of its keys.
+	removeSaved := func(key string) error { return removeSavedMessages(workspace, key) }
 	var sessions session.SessionStore
 	if open != nil {
 		sessions = open(sessionsDir)
 	}
 	if sessions == nil {
-		sessions = initSessionStore(sessionsDir)
+		sessions = initSessionStore(sessionsDir, removeSaved)
 	}
-	// A deleted, cleared or pruned conversation takes the full messages saved
-	// under each of its keys.
 	if store, ok := sessions.(interface {
 		SetBeforeDelete(fn func(sessionKey string) error)
 	}); ok {
-		store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
+		store.SetBeforeDelete(removeSaved)
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
@@ -925,7 +926,7 @@ func closeUnreferencedStatefulProviders(
 // It uses the JSONL store by default and auto-migrates legacy JSON sessions.
 // Falls back to SessionManager if the JSONL store cannot be initialized or
 // if migration fails (which indicates the store cannot write reliably).
-func initSessionStore(dir string) session.SessionStore {
+func initSessionStore(dir string, beforeDelete func(sessionKey string) error) session.SessionStore {
 	store, err := memory.NewJSONLStore(dir)
 	if err != nil {
 		logger.WarnCF("agent", "Memory JSONL store init failed; falling back to json sessions",
@@ -935,7 +936,9 @@ func initSessionStore(dir string) session.SessionStore {
 
 	// Cron runs each leave a session behind; without this the directory grows
 	// forever and listing sessions (which reads every meta off EFS) eventually
-	// outruns the gateway timeout, emptying the web sidebar.
+	// outruns the gateway timeout, emptying the web sidebar. Its first pass
+	// starts at once, so the hook is installed before it.
+	store.SetBeforeDelete(beforeDelete)
 	startCronRunSweeper(store)
 
 	return session.NewJSONLBackend(store)

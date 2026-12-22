@@ -309,18 +309,22 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, purpose ...strin
 		return err
 	}
 	images = append(images, floorImages...)
+	origin := "retention"
+	if len(purpose) > 0 {
+		origin = purpose[0]
+	}
 	// The hook removes what the kept history points at, so the lock is proven first.
 	if err = s.checkSessionLock(sanitized); err != nil {
 		return err
 	}
 	if err = s.beforeDeleteLocked(meta.Key); err != nil {
-		return err
+		if origin != "retention" {
+			return err
+		}
+		// A cron run's retention must not wait on it: what it holds has bounds of its own.
+		log.Printf("memory: prune %s: before-delete hook failed, removing anyway: %v", sanitized, err)
 	}
 	if len(images)+len(artifacts) > 0 || s.requiresPublicHistoryCleanup() {
-		origin := "retention"
-		if len(purpose) > 0 {
-			origin = purpose[0]
-		}
 		if err = s.beginHistoryDeletion(context.Background(), meta.Key, origin, images, artifacts); err != nil {
 			return err
 		}
