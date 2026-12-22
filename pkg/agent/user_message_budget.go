@@ -81,10 +81,8 @@ type savedCopy struct {
 	stem, content, path string
 }
 
-// rewriteSavedCopies is what an append of message to the history runs under the
-// session's lock: the copies it names, saved before the lock, are written again
-// if a clear or a prune of the session, in this process or another, removed
-// them since. Nil when it names none.
+// rewriteSavedCopies writes again, under the lock of message's append, the copies
+// it names: a clear or prune elsewhere since their save took them. Nil for none.
 func (ts *turnState) rewriteSavedCopies(message providers.Message) func() error {
 	ts.savedCopiesMu.Lock()
 	named := slices.DeleteFunc(slices.Clone(ts.savedCopies), func(saved savedCopy) bool {

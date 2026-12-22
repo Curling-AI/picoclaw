@@ -189,7 +189,8 @@ func TestPruneCronRuns_ARunItKeepsIsNotHooked(t *testing.T) {
 				return nil
 			})
 
-			if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 || !fileExists(store.metaPath(run)) {
+			removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now())
+			if removed != 0 || !fileExists(store.metaPath(run)) {
 				t.Fatalf("retention removed %d runs, want the run kept", removed)
 			}
 		})

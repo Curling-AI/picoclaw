@@ -242,7 +242,8 @@ func (f cronPruneFailures) retention() sessionRemoval {
 func (f cronPruneFailures) log() {
 	for _, kind := range slices.Sorted(maps.Keys(f)) {
 		if kind == hookFailureKind {
-			log.Printf("memory: prune cron runs: %d removed though their %s, first %s", f[kind].count, kind, f[kind].first)
+			log.Printf("memory: prune cron runs: %d removed though their %s, first %s",
+				f[kind].count, kind, f[kind].first)
 			continue
 		}
 		log.Printf("memory: prune cron runs: %d not removed (%s), first %s", f[kind].count, kind, f[kind].first)

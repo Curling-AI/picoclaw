@@ -457,7 +457,9 @@ func TestRemovingAConversationRemovesItsSavedMessages(t *testing.T) {
 				t.Fatalf("%d saved files left, want the kept conversation's only", len(entries))
 			}
 			stored := sessions.GetHistory(kept)
-			at := slices.IndexFunc(stored, func(m providers.Message) bool { return strings.Contains(m.Content, full[:32]) })
+			at := slices.IndexFunc(stored, func(m providers.Message) bool {
+				return strings.Contains(m.Content, full[:32])
+			})
 			if at < 0 {
 				t.Fatal("the kept conversation lacks its message")
 			}
@@ -492,11 +494,10 @@ func TestAClearThatKeepsSavedMessagesSaysTheHistoryWent(t *testing.T) {
 	}
 }
 
-// The full message is saved before the turn takes the session's lock to append
-// it. A /clear in another process in between took the copy, and the message
-// went into the history naming a file that was gone: the append writes it
-// again, and a copy it cannot write keeps the message out.
+// A /clear elsewhere between the save and the append took the copy: the append
+// writes it again, and one it cannot write keeps the message out.
 func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.T) {
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
 	for name, writable := range map[string]bool{"written again": true, "cannot be written": false} {
 		t.Run(name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -512,7 +513,6 @@ func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.
 			const key = "agent:main:raced"
 			ts := readerTurn(t)
 			ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
-			full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
 			trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
 			if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
 				t.Fatal(err)

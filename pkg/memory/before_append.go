@@ -4,11 +4,8 @@ import "context"
 
 type beforeAppendKey struct{}
 
-// WithBeforeAppend carries fn to the append ctx goes to, which runs it under the
-// session's lock, once every check that can refuse the append has passed and
-// just before the message is written. What fn writes outside the history is
-// then where a clear or a prune of the session, under the same lock, finds it;
-// its error refuses the append.
+// WithBeforeAppend has the append ctx goes to run fn under the session's lock,
+// just before the write: a clear or a prune then finds what fn wrote. Its error refuses the append.
 func WithBeforeAppend(ctx context.Context, fn func() error) context.Context {
 	return context.WithValue(ctx, beforeAppendKey{}, fn)
 }
