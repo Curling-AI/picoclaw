@@ -610,8 +610,8 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 }
 
 // persistLargeTextArtifact saves text past the inline limit and returns an
-// excerpt of llmText, its sanitized form, or nil when text fits. Text that fits
-// but lost its payload to the sanitizer is saved too.
+// excerpt of llmText, its sanitized form, or nil when text fits. Text that lost
+// its payload to the sanitizer is saved too, and shown whole when it fits.
 func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
@@ -619,16 +619,21 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 		limit = config.DefaultMCPMaxInlineTextChars
 	}
 	size := utf8.RuneCountInString(text)
-	if payloadOmitted(llmText) {
-		limit = min(limit, omittedPayloadSaveRunes)
+	saveAbove, omitted := limit, payloadOmitted(llmText)
+	if omitted {
+		saveAbove = min(limit, omittedPayloadSaveRunes)
 	}
-	if text == "" || size <= limit || t.workspace == "" {
+	if text == "" || size <= saveAbove || t.workspace == "" {
 		return nil
 	}
 
-	// The cut can leave a stretch the registry would take for base64, and it
-	// would then drop the notice along with it.
-	excerpt := sanitizeToolLLMContent(excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes)))
+	notice, shown := toolshared.OmittedPayloadNotice, llmText
+	if !omitted || utf8.RuneCountInString(llmText) > limit {
+		// The cut can leave a stretch the registry would take for base64, and it
+		// would then drop the notice along with it.
+		notice = toolshared.TruncatedResultNotice
+		shown = sanitizeToolLLMContent(excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes)))
+	}
 
 	// A subdirectory of artifacts/, not a parallel ".artifacts" (seucaranguejo
 	// fork). Two directories served the same purpose, and the hidden one was
@@ -641,7 +646,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	// directories, so `mcp/` never shows up among the deliverables.
 	dir := filepath.Join(t.workspace, "artifacts", "mcp")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return t.largeTextArtifactFallback(text, excerpt, err)
+		return t.largeTextArtifactFallback(size, notice(size, "")+shown, err)
 	}
 	// TODO: Add lifecycle cleanup/retention for MCP artifact files. Now that
 	// they persist, the pod restart is no longer the accidental garbage
@@ -654,34 +659,33 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	)
 	tmpFile, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return t.largeTextArtifactFallback(text, excerpt, err)
+		return t.largeTextArtifactFallback(size, notice(size, "")+shown, err)
 	}
 	path := tmpFile.Name()
 	if _, err = tmpFile.WriteString(text); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, excerpt, err)
+		return t.largeTextArtifactFallback(size, notice(size, "")+shown, err)
 	}
 	if err = tmpFile.Close(); err != nil {
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, excerpt, err)
+		return t.largeTextArtifactFallback(size, notice(size, "")+shown, err)
 	}
 
 	return &ToolResult{
-		ForLLM:       toolshared.TruncatedResultNotice(size, path) + excerpt,
+		ForLLM:       notice(size, path) + shown,
 		ArtifactTags: []string{"[file:" + path + "]"},
 	}
 }
 
-func (t *MCPTool) largeTextArtifactFallback(text, excerpt string, err error) *ToolResult {
-	size := utf8.RuneCountInString(text)
+func (t *MCPTool) largeTextArtifactFallback(size int, forLLM string, err error) *ToolResult {
 	logger.WarnCF("tool", "Failed to persist large MCP text artifact", map[string]any{
 		"server": t.serverName,
 		"tool":   t.tool.Name,
 		"chars":  size,
 		"error":  err.Error(),
 	})
-	return &ToolResult{ForLLM: toolshared.TruncatedResultNotice(size, "") + excerpt}
+	return &ToolResult{ForLLM: forLLM}
 }
 
 func payloadOmitted(llmText string) bool {
@@ -691,13 +695,8 @@ func payloadOmitted(llmText string) bool {
 // excerptStartAndEnd keeps the first three quarters and the last quarter of
 // limit runes of text, or all of it when it fits.
 func excerptStartAndEnd(text string, limit int) string {
-	total := utf8.RuneCountInString(text)
-	if total <= limit {
-		return text
-	}
-	head := limit * 3 / 4
-	start, end := toolshared.HeadAndTail(text, head, limit-head)
-	return start + toolshared.OmittedOutputMarker(total-limit) + end
+	total, head := utf8.RuneCountInString(text), limit*3/4
+	return toolshared.KeepStartAndEnd(text, total, head, limit-head, toolshared.OmittedOutputMarker)
 }
 
 func (t *MCPTool) storeEmbeddedResource(ctx context.Context, content *mcp.EmbeddedResource) (string, string, string) {

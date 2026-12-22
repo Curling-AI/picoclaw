@@ -17,13 +17,33 @@ const (
 // TruncatedResultNotice opens a result of total runes trimmed to its start and
 // end. savedPath is where the full output went, or "".
 func TruncatedResultNotice(total int, savedPath string) string {
-	where := "The full output could not be saved."
-	if savedPath != "" {
-		where = SavedOutputPrefix + savedPath + SavedOutputSuffix + " or search it with grep."
-	}
 	return fmt.Sprintf("%s%d characters, too long for the conversation; only its start and end are shown. %s "+
 		"Narrow the request (filters, selectors, limits) instead of repeating it.]\n\n",
-		TruncatedResultPrefix, total, where)
+		TruncatedResultPrefix, total, savedOutputSentence(savedPath))
+}
+
+// OmittedPayloadNotice opens a result of total runes shown whole except for the
+// embedded data the sanitizer took out of it.
+func OmittedPayloadNotice(total int, savedPath string) string {
+	return fmt.Sprintf("%s%d characters; only its embedded data was left out. %s]\n\n",
+		TruncatedResultPrefix, total, savedOutputSentence(savedPath))
+}
+
+func savedOutputSentence(savedPath string) string {
+	if savedPath == "" {
+		return "The full output could not be saved."
+	}
+	return SavedOutputPrefix + savedPath + SavedOutputSuffix + " or search it with grep."
+}
+
+// KeepStartAndEnd returns the first head and the last tail runes of content,
+// total runes long, joined by marker(omitted runes), or all of it when it fits.
+func KeepStartAndEnd(content string, total, head, tail int, marker func(omitted int) string) string {
+	if total <= head+tail {
+		return content
+	}
+	start, end := HeadAndTail(content, head, tail)
+	return start + marker(total-head-tail) + end
 }
 
 // HeadAndTail returns the first head and the last tail runes of content,
