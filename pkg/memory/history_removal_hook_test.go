@@ -2,7 +2,10 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -125,5 +128,36 @@ func TestPruneCronRuns_RunsTheBeforeDeleteHookAndDoesNotWaitOnIt(t *testing.T) {
 				t.Fatalf("the hook ran for %v, want %v", ran, want)
 			}
 		})
+	}
+}
+
+// A run a guard keeps keeps what the hook would remove: its history still
+// points at it.
+func TestPruneCronRuns_ARunAGuardKeepsIsNotHooked(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const run = "agent_cron-job1-guarded"
+	writeSession(t, dir, run, 30*24*time.Hour)
+	data, err := json.Marshal(SessionMeta{Key: run, Count: 1, HistoryRecoveryRequired: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, stamp := filepath.Join(dir, run+".meta.json"), time.Now().Add(-30*24*time.Hour)
+	if err = os.WriteFile(meta, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(meta, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	store.SetBeforeDelete(func(string) error {
+		t.Error("retention ran the before-delete hook for a run it keeps")
+		return nil
+	})
+
+	if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 || !exists(t, meta) {
+		t.Fatalf("retention removed %d runs, want the guarded one kept", removed)
 	}
 }
