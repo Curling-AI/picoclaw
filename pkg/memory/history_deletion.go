@@ -96,6 +96,10 @@ func (s *JSONLStore) deleteSessionFilesLocked(ctx context.Context, key string, o
 		return err
 	}
 	images = append(images, floorImages...)
+	// The hook removes what the kept history points at, so the lock is proven first.
+	if err = s.checkSessionLock(key); err != nil {
+		return err
+	}
 	if err = s.beforeDeleteLocked(key); err != nil {
 		return err
 	}
