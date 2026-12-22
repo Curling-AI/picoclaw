@@ -580,7 +580,10 @@ type largeConnector struct {
 
 func newLargeConnector(workspace string) *largeConnector {
 	c := &largeConnector{}
-	c.MCPTool = tools.NewMCPTool(c, "crm", &mcp.Tool{Name: "search"})
+	c.MCPTool = tools.NewMCPTool(c, "crm", &mcp.Tool{
+		Name:        "search",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	})
 	c.SetWorkspace(workspace)
 	return c
 }
