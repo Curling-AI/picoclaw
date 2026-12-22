@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
@@ -105,6 +106,7 @@ type SessionMeta struct {
 type JSONLStore struct {
 	publicProjectionMu sync.RWMutex
 	publicProjector    PublicHistoryProjector
+	beforeDelete       atomic.Pointer[func(sessionKey string) error]
 	dir                string
 	locks              [numLockShards]sync.Mutex
 	readRecoveryMu     sync.Mutex

@@ -14,12 +14,12 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
-// savedMessagesDir is where a workspace keeps the full messages.
 // savedMessage fails the test unless kept holds the start and the end of full
 // within the limit, and names a file holding full. Text before the start is
 // what the prompt adds around a message.
@@ -369,6 +369,35 @@ func TestTrimmingATrimmedMessageKeepsItsEarlierNote(t *testing.T) {
 	}
 }
 
+// A trim whose cut falls inside an earlier note moves the cut to the note's
+// edge: the note leaves the visible part whole and is repeated, so the path to
+// the first saved message stays readable.
+func TestTrimmingKeepsAnEarlierNoteTheCutWouldSplit(t *testing.T) {
+	limit := config.DefaultToolMaxResultChars
+	first := trimMessage(strings.Repeat("a", 300_000), oversized{total: 300_000, path: "/saved/first.txt"}, limit)
+	note := earlierMessageNote.FindString(first)
+	for name, edited := range map[string]string{
+		"at the start": first[900:] + strings.Repeat("c", 1000),
+		"at the end":   strings.Repeat("c", 1000) + first[:len(first)-400],
+	} {
+		t.Run(name, func(t *testing.T) {
+			over := oversized{total: utf8.RuneCountInString(edited), path: "/saved/edited.txt"}
+
+			got := trimMessage(edited, over, limit)
+
+			if n := utf8.RuneCountInString(got); n > limit {
+				t.Fatalf("trimmed to %d runes, past the limit of %d", n, limit)
+			}
+			if n := strings.Count(got, note); n != 1 {
+				t.Fatalf("the earlier note shows whole %d times, want once", n)
+			}
+			if n := strings.Count(got, "/saved/first.txt"); n != 1 {
+				t.Fatalf("the first saved message is named %d times, want once", n)
+			}
+		})
+	}
+}
+
 // Deleting a conversation deletes what it saved of the person's messages, and
 // only that: another conversation's copy of the same text stays.
 func TestRetiringASessionRemovesItsSavedMessages(t *testing.T) {
@@ -502,6 +531,34 @@ func TestRetiringAPromotedConversationRemovesWhatItSavedBefore(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), savedMessageStem(mainSession)+"_") {
 		t.Fatalf("saved files left: %v, want the main session's only", entries)
+	}
+}
+
+// Another process links a legacy key; the delete reads it from disk, so what that key saved goes too.
+func TestDeletingAConversationRemovesWhatAnotherProcessLinked(t *testing.T) {
+	al, sessions, store, dir := aliasedLoop(t)
+	const canonical, legacy = "agent:main:linked-elsewhere", "agent:main:legacy-elsewhere"
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	for _, key := range []string{legacy, canonical} {
+		if _, err := al.ProcessDirectWithChannel(context.Background(), full+key, key, "test", "chat1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sessions.GetHistory(canonical)) == 0 {
+		t.Fatal("the conversation kept no history")
+	}
+	other, err := memory.NewJSONLStore(filepath.Join(al.GetRegistry().GetDefaultAgent().Workspace, "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.NewJSONLBackend(other).EnsureSessionMetadata(canonical, nil, []string{legacy})
+
+	remove := func() error { return store.DeleteSession(canonical) }
+	if err := al.RetireSession(t.Context(), canonical, remove); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("saved files left: %v, want none", entries)
 	}
 }
 

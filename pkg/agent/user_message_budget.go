@@ -79,8 +79,25 @@ func trimMessage(content string, over oversized, limit int) string {
 	// Sized for as many notes as it may repeat, the cut leaves room for them.
 	reserve := min(len(notes), maxEarlierMessageNotes) * (len(earlierNotePrefix) + maxEarlierNoteLen)
 	keep := limit - reserve - utf8.RuneCountInString(omittedMessageMarker(over.total, over.total, over.path, nil))
-	start, end, omitted := splitStartAndEnd(content, over.total, keep)
+	start, end, _ := splitStartAndEnd(content, over.total, keep)
+	start, end = cutAroundNotes(content, notes, start, end)
+	omitted := over.total - utf8.RuneCountInString(start) - utf8.RuneCountInString(end)
 	return start + omittedMessageMarker(over.total, omitted, over.path, omittedNotes(content, notes, start, end)) + end
+}
+
+// cutAroundNotes moves a cut that falls inside a note to the note's edge, so
+// the note goes whole into the omitted part, which repeats it.
+func cutAroundNotes(content string, notes [][]int, start, end string) (string, string) {
+	head, tail := len(start), len(content)-len(end)
+	for _, at := range notes {
+		if at[0] < head && head < at[1] {
+			head = at[0]
+		}
+		if at[0] < tail && tail < at[1] {
+			tail = at[1]
+		}
+	}
+	return content[:head], content[tail:]
 }
 
 // omittedNotes are the first notes, at most maxEarlierMessageNotes, that only
@@ -179,15 +196,6 @@ func canonicalSessionKey(store session.SessionStore, key string) string {
 		return resolver.ResolveSessionKey(key)
 	}
 	return key
-}
-
-// conversationKeys are the keys key's conversation saved messages under: its
-// canonical key and, when the store names them, the legacy keys it had.
-func conversationKeys(store session.SessionStore, key string) []string {
-	if named, ok := store.(interface{ ConversationKeys(key string) []string }); ok {
-		return named.ConversationKeys(key)
-	}
-	return []string{canonicalSessionKey(store, key)}
 }
 
 // removeSavedMessages deletes the full messages saved for sessionKey, which
