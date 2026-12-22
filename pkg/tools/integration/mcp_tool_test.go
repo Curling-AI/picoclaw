@@ -837,7 +837,7 @@ func TestMCPTool_Execute_LargeBase64TextArtifactPreservesRawPayload(t *testing.T
 
 	result := mcpTool.Execute(context.Background(), nil)
 
-	if !strings.Contains(result.ForLLM, "saved in full as a local artifact") {
+	if !strings.Contains(result.ForLLM, "The full output is saved at ") {
 		t.Fatalf("expected artifact note, got %q", result.ForLLM)
 	}
 	if strings.Contains(result.ForLLM, "QUJD") {
@@ -885,7 +885,7 @@ func TestMCPTool_Execute_LargeTextStoredAsArtifact(t *testing.T) {
 	if n := utf8.RuneCountInString(result.ForLLM); n > largeTextExcerptRunes+500 {
 		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
 	}
-	if !strings.Contains(result.ForLLM, "saved in full as a local artifact") {
+	if !strings.Contains(result.ForLLM, "The full output is saved at ") {
 		t.Fatalf("expected artifact note, got %q", result.ForLLM)
 	}
 	if len(result.ArtifactTags) != 1 {
@@ -931,7 +931,7 @@ func TestMCPTool_Execute_CustomInlineTextThreshold(t *testing.T) {
 	if len(result.ArtifactTags) != 1 {
 		t.Fatalf("expected custom threshold to persist artifact, got %+v", result)
 	}
-	if n := strings.Count(result.ForLLM, "small custom threshold text"); n > 1 {
+	if n := strings.Count(result.ForLLM, "small custom"); n != 1 {
 		t.Fatalf("expected the excerpt to stay within the custom threshold, got %q", result.ForLLM)
 	}
 }
@@ -965,7 +965,7 @@ func TestMCPTool_Execute_LargeTextArtifactFailureKeepsExcerpt(t *testing.T) {
 	if n := utf8.RuneCountInString(result.ForLLM); n > largeTextExcerptRunes+500 {
 		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
 	}
-	if !strings.Contains(result.ForLLM, "artifact persistence failed") {
+	if !strings.Contains(result.ForLLM, "could not be saved") {
 		t.Fatalf("expected persistence failure note, got %q", result.ForLLM)
 	}
 	if len(result.ArtifactTags) != 0 {
@@ -1183,5 +1183,23 @@ func TestExcerptStartAndEnd(t *testing.T) {
 	}
 	if got, want := excerptStartAndEnd("áb3456789ç", 8), "áb3456\n[... 2 characters omitted ...]\n9ç"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestMCPTool_Execute_DenseExcerptKeepsNotice(t *testing.T) {
+	text := `{"file":"` + strings.Repeat("QUJDabc1", 20000) + `","rows":[` +
+		strings.Repeat(`{"id": 1, "n": "x y"}, `, 1500) + `]}` + strings.Repeat("Zm9vYmFy", 400)
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "test_server", &mcp.Tool{Name: "dump_payload"})
+	mcpTool.SetWorkspace(t.TempDir())
+
+	result := mcpTool.Execute(context.Background(), nil)
+
+	if got := sanitizeToolLLMContent(result.ForLLM); !strings.Contains(got, "The full output is saved at ") {
+		t.Fatalf("the registry's sanitizing dropped the notice: %q", got)
 	}
 }

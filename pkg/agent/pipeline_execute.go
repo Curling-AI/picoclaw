@@ -721,6 +721,7 @@ toolLoop:
 			}
 		}
 
+		ts.recordSavedArtifacts(toolResult.ArtifactTags)
 		if len(toolResult.Media) > 0 && !toolResult.ResponseHandled {
 			toolResult.ArtifactTags = buildArtifactTags(al.mediaStore, toolResult.Media)
 		}

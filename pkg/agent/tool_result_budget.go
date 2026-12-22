@@ -19,6 +19,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -60,13 +61,10 @@ const (
 	maxToolOutputNameLen = 64
 )
 
-// The notice that opens a trimmed result. An elision note repeats where the
-// full output went, so the model reads the file instead of running the tool
-// again.
 const (
-	truncatedToolResultPrefix = "[Tool output truncated: "
-	savedToolOutputPrefix     = "The full output is saved at "
-	savedToolOutputSuffix     = ": read it in parts with read_file"
+	truncatedToolResultPrefix = toolshared.TruncatedResultPrefix
+	savedToolOutputPrefix     = toolshared.SavedOutputPrefix
+	savedToolOutputSuffix     = toolshared.SavedOutputSuffix
 )
 
 const (
@@ -231,7 +229,7 @@ func removeSavedToolOutput(path string) {
 // within limit runes, notes included. savedPath is where the full output went,
 // or "".
 func truncateToolResult(content string, total, limit int, savedPath string) string {
-	notice := truncatedToolResultNotice(total, savedPath)
+	notice := toolshared.TruncatedResultNotice(total, savedPath)
 	return notice + keepStartAndEnd(content, total, limit-utf8.RuneCountInString(notice), omittedToolOutputMarker)
 }
 
@@ -260,16 +258,6 @@ func headAndTail(content string, head, tail int) (string, string) {
 		tailStart -= size
 	}
 	return content[:headEnd], content[tailStart:]
-}
-
-func truncatedToolResultNotice(total int, savedPath string) string {
-	where := "The full output could not be saved."
-	if savedPath != "" {
-		where = savedToolOutputPrefix + savedPath + savedToolOutputSuffix + " (offset/length) or search it with grep."
-	}
-	return fmt.Sprintf("%s%d characters, too long for the conversation; only its start and end are shown. %s "+
-		"Narrow the request (filters, selectors, limits) instead of repeating it.]\n\n",
-		truncatedToolResultPrefix, total, where)
 }
 
 func omittedToolOutputMarker(omitted int) string {

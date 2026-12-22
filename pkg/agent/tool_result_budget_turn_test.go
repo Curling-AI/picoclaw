@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
@@ -566,5 +568,68 @@ func TestContextRetry_ARateLimitDoesNotCountAsARefusal(t *testing.T) {
 	}
 	if resp != "done" || provider.calls != 3 {
 		t.Fatalf("response %q after %d calls, want done after 3", resp, provider.calls)
+	}
+}
+
+// largeConnector answers as big_output with a connector result past the inline
+// limit that also carries an image.
+type largeConnector struct {
+	*tools.MCPTool
+	calls atomic.Int32
+}
+
+func newLargeConnector(workspace string) *largeConnector {
+	c := &largeConnector{}
+	c.MCPTool = tools.NewMCPTool(c, "crm", &mcp.Tool{Name: "search"})
+	c.SetWorkspace(workspace)
+	return c
+}
+
+func (c *largeConnector) Name() string { return "big_output" }
+
+func (c *largeConnector) CallTool(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+	text := bigOutput(100_000, int(c.calls.Add(1)))
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+}
+
+func (c *largeConnector) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+	result := c.MCPTool.Execute(ctx, args)
+	result.Media = []string{"media://image"}
+	return result
+}
+
+// The model must always be told where a connector's full result is: next to an
+// image, and after the turn elides the excerpt. Otherwise it runs the connector
+// again.
+func TestLargeConnectorResult_KeepsItsPathWithMediaAndAfterElision(t *testing.T) {
+	const rounds, excerptTokens = 10, 3_600
+	cfg := windowedConfig(t)
+	turn := newWindowedTurn(t, cfg, &bigOutputTool{}, 6*excerptTokens)
+	connector := newLargeConnector(cfg.Agents.Defaults.Workspace)
+	turn.al.RegisterTool(connector)
+	turn.provider.toolRounds = rounds
+
+	turn.run(t, "sk_v1_connector", "search the crm")
+
+	if n := connector.calls.Load(); n != rounds {
+		t.Fatalf("connector ran %d times, want %d", n, rounds)
+	}
+	results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_connector"))
+	if len(results) != rounds {
+		t.Fatalf("tool results in history = %d, want %d", len(results), rounds)
+	}
+	calls := turn.provider.turnCalls()
+	last := calls[len(calls)-1].content
+	if !strings.Contains(last, elidedToolResultMarker) {
+		t.Fatal("no result was elided; the test no longer reaches the elision")
+	}
+	for i, m := range results {
+		path := savedToolOutputPath(m.Content)
+		if full, err := os.ReadFile(path); err != nil || string(full) != bigOutput(100_000, i+1) {
+			t.Fatalf("result %d does not point at its full output: path %q, err %v", i+1, path, err)
+		}
+		if !strings.Contains(last, path) {
+			t.Fatalf("the last call lost the path of result %d", i+1)
+		}
 	}
 }

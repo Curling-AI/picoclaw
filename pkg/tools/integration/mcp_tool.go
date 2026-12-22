@@ -605,7 +605,9 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 		return nil
 	}
 
-	excerpt := excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes))
+	// The cut can leave a stretch the registry would take for base64, and it
+	// would then drop the notice along with it.
+	excerpt := sanitizeToolLLMContent(excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes)))
 
 	// A subdirectory of artifacts/, not a parallel ".artifacts" (seucaranguejo
 	// fork). Two directories served the same purpose, and the hidden one was
@@ -645,12 +647,7 @@ func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	}
 
 	return &ToolResult{
-		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars), saved in full as a local artifact. Below is an excerpt; "+
-				"for the rest, read the file with read_file or filter it with exec.]\n\n%s\n",
-			size,
-			excerpt,
-		),
+		ForLLM:       toolshared.TruncatedResultNotice(size, path) + excerpt,
 		ArtifactTags: []string{"[file:" + path + "]"},
 	}
 }
@@ -663,14 +660,7 @@ func (t *MCPTool) largeTextArtifactFallback(text, excerpt string, err error) *To
 		"chars":  size,
 		"error":  err.Error(),
 	})
-	return &ToolResult{
-		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars); artifact persistence failed, so only this excerpt is available. "+
-				"Narrow the request to see the rest.]\n\n%s",
-			size,
-			excerpt,
-		),
-	}
+	return &ToolResult{ForLLM: toolshared.TruncatedResultNotice(size, "") + excerpt}
 }
 
 // excerptStartAndEnd keeps the first three quarters and the last quarter of

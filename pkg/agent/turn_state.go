@@ -972,7 +972,7 @@ func (ts *turnState) recordPersistedMessage(msg providers.Message) {
 }
 
 // recordSavedToolOutput notes a full output this turn saved under
-// artifacts/tool-output: the only paths an elision note may point the model
+// artifacts/tool-output or artifacts/mcp: the only paths an elision note may point the model
 // at. (seucaranguejo fork)
 func (ts *turnState) recordSavedToolOutput(path string) {
 	ts.mu.Lock()
@@ -981,6 +981,15 @@ func (ts *turnState) recordSavedToolOutput(path string) {
 		ts.savedToolOutputs = make(map[string]bool)
 	}
 	ts.savedToolOutputs[path] = true
+}
+
+// recordSavedArtifacts notes the full outputs a tool saved by itself.
+func (ts *turnState) recordSavedArtifacts(tags []string) {
+	for _, tag := range tags {
+		if path, ok := strings.CutPrefix(tag, "[file:"); ok {
+			ts.recordSavedToolOutput(strings.TrimSuffix(path, "]"))
+		}
+	}
 }
 
 func (ts *turnState) savedToolOutputsSnapshot() map[string]bool {
