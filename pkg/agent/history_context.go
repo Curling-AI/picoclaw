@@ -34,7 +34,7 @@ func (ts *turnState) appendUserPrompt(loop *AgentLoop, message providers.Message
 		return message
 	}
 	receipt, err := writer.AppendHistoryReceipt(
-		providers.WithHistoryRun(context.Background(), ts.historyRunID),
+		ts.historyAppendContext(message),
 		ts.sessionKey,
 		message,
 	)
@@ -83,10 +83,20 @@ func validUserPromptReceipt(receipt memory.CommittedHistoryMessage, input provid
 	return messagesEquivalent(input, receipt.Message)
 }
 
+// historyAppendContext carries the turn's run, and the saved copies message
+// names, to its append.
+func (ts *turnState) historyAppendContext(message providers.Message) context.Context {
+	ctx := providers.WithHistoryRun(context.Background(), ts.historyRunID)
+	if rewrite := ts.rewriteSavedCopies(message); rewrite != nil {
+		return memory.WithBeforeAppend(ctx, rewrite)
+	}
+	return ctx
+}
+
 func (ts *turnState) appendHistoryMessage(message providers.Message) {
 	if writer, ok := ts.agent.Sessions.(contextHistoryAppender); ok {
 		if err := writer.AppendHistoryContext(
-			providers.WithHistoryRun(context.Background(), ts.historyRunID),
+			ts.historyAppendContext(message),
 			ts.sessionKey,
 			message,
 		); err != nil {

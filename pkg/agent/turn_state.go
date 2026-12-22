@@ -355,6 +355,9 @@ type turnState struct {
 	userMessage string
 	media       []string
 
+	savedCopiesMu sync.Mutex
+	savedCopies   []savedCopy
+
 	phase     TurnPhase
 	iteration int
 	// budgetStart is the iteration the turn last read a message the person

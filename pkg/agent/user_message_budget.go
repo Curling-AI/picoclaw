@@ -58,7 +58,8 @@ func (al *AgentLoop) boundUserMessage(ts *turnState, content string) string {
 		return content
 	}
 	key := canonicalSessionKey(ts.agent.Sessions, ts.sessionKey)
-	over, ok := savedMessagesOf(key).saveOversized(ts, savedMessageStem(key), content, limit)
+	saved := savedCopy{texts: savedMessagesOf(key), stem: savedMessageStem(key), content: content}
+	over, ok := saved.texts.saveOversized(ts, saved.stem, content, limit)
 	if !ok {
 		return content
 	}
@@ -67,7 +68,40 @@ func (al *AgentLoop) boundUserMessage(ts *turnState, content string) string {
 		return content
 	}
 	logger.WarnCF("agent", "Message over the limit; trimmed before entering the turn", over.fields)
+	saved.path = over.path
+	ts.savedCopiesMu.Lock()
+	ts.savedCopies = append(ts.savedCopies, saved)
+	ts.savedCopiesMu.Unlock()
 	return trimMessage(content, over, limit)
+}
+
+// savedCopy is a full message the turn saved and trimmed to name it.
+type savedCopy struct {
+	texts               savedTexts
+	stem, content, path string
+}
+
+// rewriteSavedCopies is what an append of message to the history runs under the
+// session's lock: the copies it names, saved before the lock, are written again
+// if a clear or a prune of the session, in this process or another, removed
+// them since. Nil when it names none.
+func (ts *turnState) rewriteSavedCopies(message providers.Message) func() error {
+	ts.savedCopiesMu.Lock()
+	named := slices.DeleteFunc(slices.Clone(ts.savedCopies), func(saved savedCopy) bool {
+		return !strings.Contains(message.Content, saved.path)
+	})
+	ts.savedCopiesMu.Unlock()
+	if len(named) == 0 {
+		return nil
+	}
+	return func() error {
+		for _, saved := range named {
+			if _, err := saved.texts.save(ts.workspace, saved.stem, saved.content); err != nil {
+				return fmt.Errorf("rewrite saved message: %w", err)
+			}
+		}
+		return nil
+	}
 }
 
 // trimMessage keeps content's start and end within limit runes, joined by a

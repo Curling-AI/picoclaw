@@ -134,7 +134,7 @@ func (s *JSONLStore) PruneCronRuns(retention time.Duration, now time.Time) (int,
 			skipped++
 			continue
 		}
-		pruned, pruneErr := s.pruneSessionFilesLocked(sanitized, cutoff)
+		pruned, pruneErr := s.pruneSessionFilesLocked(sanitized, cutoff, failures.retention())
 		unlock()
 		if pruneErr != nil {
 			failures.add(sanitized, pruneErr)
@@ -184,7 +184,7 @@ func (s *JSONLStore) capCronRuns(
 				skipped++
 				continue
 			}
-			err := s.removeSessionFilesLocked(run.sanitized)
+			err := s.removeSessionFilesLocked(run.sanitized, failures.retention())
 			unlock()
 			if err != nil {
 				failures.add(run.sanitized, err)
@@ -208,6 +208,10 @@ type cronPruneFailure struct {
 
 var cronPruneFailureKinds = []error{ErrSessionLockLost, ErrSessionBusy, ErrHistoryRecoveryRequired}
 
+// hookFailureKind counts the runs removed though their before-delete hook
+// failed: they went, so they are not among those not removed.
+const hookFailureKind = "before-delete hook failed"
+
 func (f cronPruneFailures) add(sanitized string, err error) {
 	kind := "other"
 	for _, known := range cronPruneFailureKinds {
@@ -216,6 +220,10 @@ func (f cronPruneFailures) add(sanitized string, err error) {
 			break
 		}
 	}
+	f.count(kind, sanitized, err)
+}
+
+func (f cronPruneFailures) count(kind, sanitized string, err error) {
 	if failure := f[kind]; failure != nil {
 		failure.count++
 		return
@@ -223,8 +231,20 @@ func (f cronPruneFailures) add(sanitized string, err error) {
 	f[kind] = &cronPruneFailure{count: 1, first: fmt.Sprintf("%s: %v", sanitized, err)}
 }
 
+// retention removes a cron run without waiting on its hook, whose copies the
+// folder's own bounds hold: a failure is counted for the sweep's log.
+func (f cronPruneFailures) retention() sessionRemoval {
+	return sessionRemoval{origin: "retention", hookFailed: func(sanitized string, err error) {
+		f.count(hookFailureKind, sanitized, err)
+	}}
+}
+
 func (f cronPruneFailures) log() {
 	for _, kind := range slices.Sorted(maps.Keys(f)) {
+		if kind == hookFailureKind {
+			log.Printf("memory: prune cron runs: %d removed though their %s, first %s", f[kind].count, kind, f[kind].first)
+			continue
+		}
 		log.Printf("memory: prune cron runs: %d not removed (%s), first %s", f[kind].count, kind, f[kind].first)
 	}
 }
@@ -242,7 +262,7 @@ func cronRunJob(sanitized string) (string, bool) {
 	return "", false
 }
 
-func (s *JSONLStore) pruneSessionFilesLocked(sanitized string, cutoff time.Time) (bool, error) {
+func (s *JSONLStore) pruneSessionFilesLocked(sanitized string, cutoff time.Time, removal sessionRemoval) (bool, error) {
 	if resumed, err := s.resumeHistoryDeletion(sanitized); resumed || err != nil {
 		return resumed && err == nil, err
 	}
@@ -259,7 +279,7 @@ func (s *JSONLStore) pruneSessionFilesLocked(sanitized string, cutoff time.Time)
 			return false, nil
 		}
 	}
-	if err := s.removeSessionFilesLocked(sanitized); err != nil {
+	if err := s.removeSessionFilesLocked(sanitized, removal); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -274,10 +294,20 @@ func (s *JSONLStore) removeSessionFiles(sanitized string) error {
 		return err
 	}
 	defer unlock()
-	return s.removeSessionFilesLocked(sanitized)
+	failures := cronPruneFailures{}
+	defer failures.log()
+	return s.removeSessionFilesLocked(sanitized, failures.retention())
 }
 
-func (s *JSONLStore) removeSessionFilesLocked(sanitized string, purpose ...string) error {
+// sessionRemoval is why a prune removes a session's files: origin goes to the
+// deletion intent, and hookFailed, when set, takes a failure of the
+// before-delete hook, which then does not stop the removal.
+type sessionRemoval struct {
+	origin     string
+	hookFailed func(sanitized string, err error)
+}
+
+func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionRemoval) error {
 	if err := s.requireSessionLock(sanitized); err != nil {
 		return err
 	}
@@ -309,23 +339,22 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, purpose ...strin
 		return err
 	}
 	images = append(images, floorImages...)
-	origin := "retention"
-	if len(purpose) > 0 {
-		origin = purpose[0]
+	// The hook removes what meta.Key's history points at: a meta naming another
+	// session would take that session's data.
+	if sanitizeKey(meta.Key) != sanitized {
+		return ErrHistoryOwnershipUnavailable
 	}
-	// The hook removes what the kept history points at, so the lock is proven first.
 	if err = s.checkSessionLock(sanitized); err != nil {
 		return err
 	}
 	if err = s.beforeDeleteLocked(meta.Key); err != nil {
-		if origin != "retention" {
+		if removal.hookFailed == nil {
 			return err
 		}
-		// A cron run's retention must not wait on it: what it holds has bounds of its own.
-		log.Printf("memory: prune %s: before-delete hook failed, removing anyway: %v", sanitized, err)
+		removal.hookFailed(sanitized, err)
 	}
 	if len(images)+len(artifacts) > 0 || s.requiresPublicHistoryCleanup() {
-		if err = s.beginHistoryDeletion(context.Background(), meta.Key, origin, images, artifacts); err != nil {
+		if err = s.beginHistoryDeletion(context.Background(), meta.Key, removal.origin, images, artifacts); err != nil {
 			return err
 		}
 		return s.recoverHistoryWrite(meta.Key)

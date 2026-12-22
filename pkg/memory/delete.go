@@ -341,7 +341,7 @@ func (s *JSONLStore) pruneIfEmpty(key string, cutoff time.Time, beforeRemove fun
 			return false, fmt.Errorf("memory: prune empty sessions: %w", err)
 		}
 	}
-	if err := s.removeSessionFilesLocked(sanitizeKey(key), "empty"); err != nil {
+	if err := s.removeSessionFilesLocked(sanitizeKey(key), sessionRemoval{origin: "empty"}); err != nil {
 		return false, fmt.Errorf("memory: prune empty sessions: %w", err)
 	}
 	return true, nil

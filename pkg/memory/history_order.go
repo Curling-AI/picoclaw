@@ -508,6 +508,9 @@ func (s *JSONLStore) appendHistoryReceiptLocked(
 		meta.CreatedAt = now
 	}
 	meta.UpdatedAt = now
+	if err = runBeforeAppend(ctx); err != nil {
+		return CommittedHistoryMessage{}, err
+	}
 	receipts, err := s.appendHistoryMessagesWithReceipts(canonical, []providers.Message{message}, meta)
 	if err != nil {
 		return CommittedHistoryMessage{}, err

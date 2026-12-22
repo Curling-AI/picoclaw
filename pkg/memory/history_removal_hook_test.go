@@ -1,14 +1,18 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
-	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 // failingOnce records the keys the hook ran for and fails its first call.
@@ -40,8 +44,8 @@ func TestClearHistory_RunsTheBeforeDeleteHookOnceTheHistoryIsEmpty(t *testing.T)
 	if err := store.SetHistory(ctx, emptied, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ClearHistory(ctx, cleared); err == nil {
-		t.Fatal("a clear whose hook failed reported success")
+	if err := store.ClearHistory(ctx, cleared); !errors.Is(err, ErrHistoryClearedDataKept) {
+		t.Fatalf("a clear whose hook failed returned %v, want ErrHistoryClearedDataKept", err)
 	}
 	history, err := store.GetHistory(ctx, cleared)
 	if err != nil {
@@ -131,33 +135,99 @@ func TestPruneCronRuns_RunsTheBeforeDeleteHookAndDoesNotWaitOnIt(t *testing.T) {
 	}
 }
 
-// A run a guard keeps keeps what the hook would remove: its history still
-// points at it.
-func TestPruneCronRuns_ARunAGuardKeepsIsNotHooked(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewJSONLStore(dir)
-	if err != nil {
-		t.Fatal(err)
+// A sweep whose hook fails for every run says so once, with the count.
+func TestPruneCronRuns_LogsTheHookFailuresOncePerSweep(t *testing.T) {
+	store := newTestStore(t)
+	for _, run := range []string{"agent:cron-job1-old", "agent:cron-job1-older"} {
+		if err := store.AddMessage(t.Context(), run, "user", "hello"); err != nil {
+			t.Fatal(err)
+		}
+		age(t, store, run, 30*24*time.Hour)
 	}
-	const run = "agent_cron-job1-guarded"
-	writeSession(t, dir, run, 30*24*time.Hour)
-	data, err := json.Marshal(SessionMeta{Key: run, Count: 1, HistoryRecoveryRequired: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta, stamp := filepath.Join(dir, run+".meta.json"), time.Now().Add(-30*24*time.Hour)
-	if err = os.WriteFile(meta, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chtimes(meta, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	store.SetBeforeDelete(func(string) error {
-		t.Error("retention ran the before-delete hook for a run it keeps")
-		return nil
-	})
+	store.SetBeforeDelete(func(string) error { return errors.New("held") })
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 || !exists(t, meta) {
-		t.Fatalf("retention removed %d runs, want the guarded one kept", removed)
+	if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 2 {
+		t.Fatalf("PruneCronRuns removed %d, err %v; want both runs", removed, err)
+	}
+	if lines := strings.Count(logged.String(), hookFailureKind); lines != 1 ||
+		!strings.Contains(logged.String(), "2 removed though") {
+		t.Fatalf("the hook failures were logged %d times, want once with both runs:\n%s", lines, logged.String())
+	}
+}
+
+// writeRun leaves a cron run with meta on disk, past a week's retention.
+func writeRun(t *testing.T, store *JSONLStore, run string, meta SessionMeta) {
+	t.Helper()
+	writeSession(t, store.dir, sanitizeKey(run), 0)
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(store.metaPath(run), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	age(t, store, run, 30*24*time.Hour)
+}
+
+// A run a guard keeps keeps what the hook would remove, its history still
+// points at it; and the hook never runs for a meta naming another session,
+// whose data it would take.
+func TestPruneCronRuns_ARunItKeepsIsNotHooked(t *testing.T) {
+	const run = "agent:cron-job1-kept"
+	for name, meta := range map[string]SessionMeta{
+		"kept by a guard":        {Key: run, Count: 1, HistoryRecoveryRequired: true},
+		"naming another session": {Key: "sk_v1_conversation", Count: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestStore(t)
+			writeRun(t, store, run, meta)
+			store.SetBeforeDelete(func(key string) error {
+				t.Errorf("retention ran the before-delete hook for %s", key)
+				return nil
+			})
+
+			if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 || !fileExists(store.metaPath(run)) {
+				t.Fatalf("retention removed %d runs, want the run kept", removed)
+			}
+		})
+	}
+}
+
+// The check carried to an append runs once the append may go, and its error
+// refuses it: both appends a turn makes honor it.
+func TestAppend_RunsTheBeforeAppendCheck(t *testing.T) {
+	hello := providers.Message{Role: "user", Content: "hello"}
+	for name, appendTo := range map[string]func(context.Context, *JSONLStore, string) error{
+		"AddFullMessage": func(ctx context.Context, store *JSONLStore, key string) error {
+			return store.AddFullMessage(ctx, key, hello)
+		},
+		"AppendHistoryReceipt": func(ctx context.Context, store *JSONLStore, key string) error {
+			_, err := store.AppendHistoryReceipt(ctx, key, hello)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestStore(t)
+			const key = "agent:main:checked"
+			refused := WithBeforeAppend(t.Context(), func() error { return errors.New("held") })
+			if err := appendTo(refused, store, key); err == nil {
+				t.Fatal("an append whose check failed went through")
+			}
+			ran := 0
+			checked := WithBeforeAppend(t.Context(), func() error { ran++; return nil })
+			if err := appendTo(checked, store, key); err != nil {
+				t.Fatal(err)
+			}
+			history, err := store.GetHistory(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ran != 1 || len(history) != 1 {
+				t.Fatalf("the check ran %d times and the history holds %d messages, want 1 and 1", ran, len(history))
+			}
+		})
 	}
 }

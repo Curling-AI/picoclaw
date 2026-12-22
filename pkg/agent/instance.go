@@ -195,20 +195,14 @@ func newAgentInstance(
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
-	// A deleted, cleared or pruned conversation takes the full messages saved
-	// under each of its keys.
-	removeSaved := func(key string) error { return removeSavedMessages(workspace, key) }
 	var sessions session.SessionStore
 	if open != nil {
-		sessions = open(sessionsDir)
+		sessions = open(sessionsDir) // opened here before, with this hook
 	}
 	if sessions == nil {
-		sessions = initSessionStore(sessionsDir, removeSaved)
-	}
-	if store, ok := sessions.(interface {
-		SetBeforeDelete(fn func(sessionKey string) error)
-	}); ok {
-		store.SetBeforeDelete(removeSaved)
+		// The full messages saved under a key go with it: all of a deleted
+		// conversation's keys, the conversation's own when it is cleared or pruned.
+		sessions = initSessionStore(sessionsDir, func(key string) error { return removeSavedMessages(workspace, key) })
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)

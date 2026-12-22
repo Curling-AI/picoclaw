@@ -270,16 +270,6 @@ func (b *JSONLBackend) DeleteSession(key string) error {
 	return deleter.DeleteSession(context.Background(), b.resolveSessionKey(key))
 }
 
-// SetBeforeDelete installs what goes with a session's history when it is
-// deleted, cleared or pruned (see memory.JSONLStore.SetBeforeDelete).
-func (b *JSONLBackend) SetBeforeDelete(fn func(sessionKey string) error) {
-	if store, ok := b.store.(interface {
-		SetBeforeDelete(fn func(sessionKey string) error)
-	}); ok {
-		store.SetBeforeDelete(fn)
-	}
-}
-
 // PruneEmptySessions deletes the sessions that hold nothing and have not been
 // written to for minIdle, and returns the keys it removed (see
 // memory.JSONLStore.PruneEmptySessions for the criterion). beforeRemove runs
