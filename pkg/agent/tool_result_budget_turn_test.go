@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // End-to-end checks, through processMessage, of how tool results are kept
@@ -464,7 +467,7 @@ func TestOversizedHookResponse_IsTrimmedBeforeItEntersTheTurn(t *testing.T) {
 	turn.run(t, "sk_v1_hooked", "take a snapshot")
 
 	results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_hooked"))
-	if len(results) != 1 || !strings.HasPrefix(results[0].Content, truncatedToolResultPrefix) {
+	if len(results) != 1 || !strings.HasPrefix(results[0].Content, toolshared.TruncatedResultPrefix) {
 		t.Fatalf("hook response entered the turn untrimmed (%d results)", len(results))
 	}
 	if n := len([]rune(results[0].Content)); n > config.DefaultToolMaxResultChars {
@@ -567,5 +570,124 @@ func TestContextRetry_ARateLimitDoesNotCountAsARefusal(t *testing.T) {
 	}
 	if resp != "done" || provider.calls != 3 {
 		t.Fatalf("response %q after %d calls, want done after 3", resp, provider.calls)
+	}
+}
+
+// largeConnector answers as big_output with a connector result of size
+// characters that also carries an image.
+type largeConnector struct {
+	*tools.MCPTool
+	size  int
+	calls atomic.Int32
+}
+
+func newLargeConnector(workspace string, size int) *largeConnector {
+	c := &largeConnector{size: size}
+	c.MCPTool = tools.NewMCPTool(c, "crm", &mcp.Tool{
+		Name:        "search",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	})
+	c.SetWorkspace(workspace)
+	return c
+}
+
+func (c *largeConnector) Name() string { return "big_output" }
+
+func (c *largeConnector) CallTool(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+	text := bigOutput(c.size, int(c.calls.Add(1)))
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+}
+
+func (c *largeConnector) Execute(ctx context.Context, args map[string]any) *tools.ToolResult {
+	result := c.MCPTool.Execute(ctx, args)
+	result.Media = []string{"media://image"}
+	return result
+}
+
+// The model must always be told where a connector's full result is: next to an
+// image, and after the turn elides the excerpt. Otherwise it runs the connector
+// again.
+func TestLargeConnectorResult_KeepsItsPathWithMediaAndAfterElision(t *testing.T) {
+	const rounds, excerptTokens = 10, 3_600
+	cfg := windowedConfig(t)
+	turn := newWindowedTurn(t, cfg, &bigOutputTool{}, 6*excerptTokens)
+	connector := newLargeConnector(cfg.Agents.Defaults.Workspace, 100_000)
+	turn.al.RegisterTool(connector)
+	turn.provider.toolRounds = rounds
+
+	turn.run(t, "sk_v1_connector", "search the crm")
+
+	if n := connector.calls.Load(); n != rounds {
+		t.Fatalf("connector ran %d times, want %d", n, rounds)
+	}
+	results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_connector"))
+	if len(results) != rounds {
+		t.Fatalf("tool results in history = %d, want %d", len(results), rounds)
+	}
+	calls := turn.provider.turnCalls()
+	last := calls[len(calls)-1].content
+	if !strings.Contains(last, elidedToolResultMarker) {
+		t.Fatal("no result was elided; the test no longer reaches the elision")
+	}
+	for i, m := range results {
+		path := savedToolOutputPath(m.Content)
+		if full, err := os.ReadFile(path); err != nil || string(full) != bigOutput(100_000, i+1) {
+			t.Fatalf("result %d does not point at its full output: path %q, err %v", i+1, path, err)
+		}
+		if !strings.Contains(last, path) {
+			t.Fatalf("the last call lost the path of result %d", i+1)
+		}
+	}
+}
+
+// A connector result that fits inline has no file until the turn elides it.
+// The note then has to name one, or the model runs the connector again.
+func TestInlineConnectorResult_IsSavedWhenElided(t *testing.T) {
+	const size, rounds = 60_000, 8
+	cfg := windowedConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
+	turn := newWindowedTurn(t, cfg, &bigOutputTool{}, 80_000)
+	connector := newLargeConnector(cfg.Agents.Defaults.Workspace, size)
+	turn.al.RegisterTool(connector)
+	turn.provider.toolRounds = rounds
+
+	turn.run(t, "sk_v1_inline_connector", "search the crm")
+
+	if n := connector.calls.Load(); n != rounds {
+		t.Fatalf("connector ran %d times, want %d", n, rounds)
+	}
+	calls := turn.provider.turnCalls()
+	last := calls[len(calls)-1].content
+	notes := strings.Split(last, elidedToolResultMarker)[1:]
+	if len(notes) == 0 {
+		t.Fatal("no result was elided; the test no longer reaches the elision")
+	}
+	for i, note := range notes {
+		_, rest, _ := strings.Cut(note, "Its full output is saved at ")
+		path, _, found := strings.Cut(rest, ": read it from there")
+		if !found {
+			t.Fatalf("note %d names no file:\n%.300s", i+1, note)
+		}
+		if full, err := os.ReadFile(path); err != nil || !strings.Contains(string(full), bigOutput(size, i+1)) {
+			t.Fatalf("note %d: %s does not hold result %d (err %v)", i+1, path, i+1, err)
+		}
+	}
+}
+
+func TestSaveElided_OnlyWhatTheModelNeedsToReadBack(t *testing.T) {
+	saved := 0
+	turn := activeTurn{save: func(string) string { saved++; return "/ws/new.txt" }}
+	small := strings.Repeat("a", minSavedElisionChars-1)
+	trimmed := toolshared.TruncatedResultNotice(500_000, "") + strings.Repeat("a", minSavedElisionChars)
+	for name, content := range map[string]string{"small": small, "already trimmed": trimmed} {
+		if path := turn.saveElided(content, len(content)); path != "" || saved != 0 {
+			t.Errorf("%s: saved at %q, want nothing saved", name, path)
+		}
+	}
+	if path := turn.saveElided(small+"a", minSavedElisionChars); path != "/ws/new.txt" {
+		t.Errorf("result at the limit: path = %q, want it saved", path)
+	}
+	if path := saveElidedResult(&turnState{workspace: t.TempDir()}, small); path != "" {
+		t.Errorf("saved at %q for a turn that cannot read files", path)
 	}
 }

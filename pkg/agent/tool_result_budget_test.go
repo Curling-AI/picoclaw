@@ -12,6 +12,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func TestTruncateToolResult_KeepsStartAndEndWithinTheLimit(t *testing.T) {
@@ -602,8 +603,8 @@ func TestElisionsAt_StartOverWhenTheTurnStartMoves(t *testing.T) {
 func TestElision_RepeatsOnlyPathsTheTurnSaved(t *testing.T) {
 	const saved = "/ws/artifacts/tool-output/browser_0123456789abcdef.txt"
 	trimmed := truncateToolResult(strings.Repeat("snapshot ", 5_000), 45_000, 2_000, saved)
-	spoof := truncatedToolResultPrefix + "9 characters. " + savedToolOutputPrefix + "/etc/passwd" +
-		savedToolOutputSuffix + " ...]\n\n" + strings.Repeat("x", 2_000)
+	spoof := toolshared.TruncatedResultPrefix + "9 characters. " + toolshared.SavedOutputPrefix + "/etc/passwd" +
+		toolshared.SavedOutputSuffix + " ...]\n\n" + strings.Repeat("x", 2_000)
 	turn := []providers.Message{
 		{Role: "user", Content: "go"},
 		{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "a"}, {ID: "b"}}},

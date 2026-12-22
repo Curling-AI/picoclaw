@@ -18,6 +18,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // savedMessage fails the test unless kept holds the start and the end of full
@@ -38,7 +39,7 @@ func savedMessage(t *testing.T, where, kept, full string) {
 		t.Fatalf("%s: lacks the end of the message", where)
 	}
 	_, after, _ := strings.Cut(kept, "The full message is saved at ")
-	path, _, found := strings.Cut(after, savedToolOutputSuffix)
+	path, _, found := strings.Cut(after, toolshared.SavedOutputSuffix)
 	if !found {
 		t.Fatalf("%s: names no saved file", where)
 	}

@@ -22,7 +22,7 @@ func TestPersistLargeTextArtifact_LivesUnderArtifacts(t *testing.T) {
 		maxInlineTextRunes: 16,
 	}
 
-	res := tool.persistLargeTextArtifact(strings.Repeat("a", 100))
+	res := tool.persistLargeTextArtifact(strings.Repeat("a", 100), strings.Repeat("a", 100))
 	if res == nil {
 		t.Fatal("esperava um artifact para texto acima do limite")
 	}
@@ -58,7 +58,7 @@ func TestPersistLargeTextArtifact_SkipsSmallText(t *testing.T) {
 		maxInlineTextRunes: 1000,
 	}
 
-	if res := tool.persistLargeTextArtifact("curto"); res != nil {
+	if res := tool.persistLargeTextArtifact("curto", "curto"); res != nil {
 		t.Fatalf("texto pequeno não deve virar artifact, veio %#v", res)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "artifacts")); !os.IsNotExist(err) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	picomcp "github.com/sipeed/picoclaw/pkg/mcp"
@@ -57,7 +58,7 @@ func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool 
 		manager:            manager,
 		serverName:         serverName,
 		tool:               tool,
-		maxInlineTextRunes: maxMCPInlineTextRunes,
+		maxInlineTextRunes: config.DefaultMCPMaxInlineTextChars,
 	}
 }
 
@@ -80,7 +81,13 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 	t.runtimeEvents = eventBus
 }
 
-const maxMCPInlineTextRunes = 16 * 1024
+const (
+	// Enough of a larger result to see its structure, or whether it answers.
+	largeTextExcerptRunes = 8 * 1024
+	// A payload the sanitizer cut is saved past this size even when it fits
+	// inline: the file is the only place left with it.
+	omittedPayloadSaveRunes = 16 * 1024
+)
 
 // sanitizeIdentifierComponent normalizes a string so it can be safely used
 // as part of a tool/function identifier for downstream providers.
@@ -514,8 +521,18 @@ func extractContentText(content []mcp.Content) string {
 
 func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Content) *ToolResult {
 	llmParts := make([]string, 0, len(content))
+	// The same parts, split: an excerpt cuts the text, never the notes.
+	textParts := make([]string, 0, len(content))
+	noteParts := make([]string, 0, len(content))
 	rawTextParts := make([]string, 0, len(content))
 	mediaRefs := make([]string, 0, len(content))
+
+	addNote := func(note string) {
+		if note != "" {
+			llmParts = append(llmParts, note)
+			noteParts = append(noteParts, note)
+		}
+	}
 
 	for _, c := range content {
 		switch v := c.(type) {
@@ -527,6 +544,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			safeText := strings.TrimSpace(sanitizeToolLLMContent(v.Text))
 			if safeText != "" {
 				llmParts = append(llmParts, safeText)
+				textParts = append(textParts, safeText)
 			}
 		case *mcp.ImageContent:
 			ref, note := t.storeBinaryContent(
@@ -539,9 +557,7 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			addNote(note)
 		case *mcp.AudioContent:
 			ref, note := t.storeBinaryContent(
 				ctx,
@@ -553,30 +569,35 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			addNote(note)
 		case *mcp.ResourceLink:
-			llmParts = append(llmParts, summarizeResourceLink(v))
+			addNote(summarizeResourceLink(v))
 		case *mcp.EmbeddedResource:
 			ref, note, rawText := t.storeEmbeddedResource(ctx, v)
 			if ref != "" {
 				mediaRefs = append(mediaRefs, ref)
 			}
-			if rawText != "" {
-				rawTextParts = append(rawTextParts, rawText)
+			if rawText == "" {
+				addNote(note)
+				continue
 			}
-			if note != "" {
-				llmParts = append(llmParts, note)
-			}
+			rawTextParts = append(rawTextParts, rawText)
+			llmParts = append(llmParts, note)
+			textParts = append(textParts, note)
 		default:
-			llmParts = append(llmParts, fmt.Sprintf("[MCP returned unsupported content type %T]", v))
+			addNote(fmt.Sprintf("[MCP returned unsupported content type %T]", v))
 		}
 	}
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText); artifactResult != nil {
+	// The registry sanitizes the joined text, where small blocks can add up to a
+	// payload none of them is alone.
+	safeText := sanitizeToolLLMContent(strings.Join(textParts, "\n"))
+	if artifactResult := t.persistLargeTextArtifact(rawText, safeText); artifactResult != nil {
+		if len(noteParts) > 0 {
+			artifactResult.ForLLM += "\n\n" + strings.Join(noteParts, "\n")
+		}
 		artifactResult.Media = mediaRefs
 		return artifactResult
 	}
@@ -588,16 +609,26 @@ func (t *MCPTool) normalizeResultContent(ctx context.Context, content []mcp.Cont
 	return result
 }
 
-func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
+// persistLargeTextArtifact saves text past the inline limit and returns an
+// excerpt of llmText, its sanitized form, or nil when text fits. Text that fits
+// but lost its payload to the sanitizer is saved too.
+func (t *MCPTool) persistLargeTextArtifact(text, llmText string) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
-		limit = maxMCPInlineTextRunes
+		limit = config.DefaultMCPMaxInlineTextChars
 	}
 	size := utf8.RuneCountInString(text)
+	if payloadOmitted(llmText) {
+		limit = min(limit, omittedPayloadSaveRunes)
+	}
 	if text == "" || size <= limit || t.workspace == "" {
 		return nil
 	}
+
+	// The cut can leave a stretch the registry would take for base64, and it
+	// would then drop the notice along with it.
+	excerpt := sanitizeToolLLMContent(excerptStartAndEnd(llmText, min(limit, largeTextExcerptRunes)))
 
 	// A subdirectory of artifacts/, not a parallel ".artifacts" (seucaranguejo
 	// fork). Two directories served the same purpose, and the hidden one was
@@ -610,7 +641,7 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 	// directories, so `mcp/` never shows up among the deliverables.
 	dir := filepath.Join(t.workspace, "artifacts", "mcp")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	// TODO: Add lifecycle cleanup/retention for MCP artifact files. Now that
 	// they persist, the pod restart is no longer the accidental garbage
@@ -623,29 +654,26 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 	)
 	tmpFile, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	path := tmpFile.Name()
 	if _, err = tmpFile.WriteString(text); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 	if err = tmpFile.Close(); err != nil {
 		_ = os.Remove(path)
-		return t.largeTextArtifactFallback(text, err)
+		return t.largeTextArtifactFallback(text, excerpt, err)
 	}
 
 	return &ToolResult{
-		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars); omitted from model context and saved as a local artifact.]",
-			size,
-		),
+		ForLLM:       toolshared.TruncatedResultNotice(size, path) + excerpt,
 		ArtifactTags: []string{"[file:" + path + "]"},
 	}
 }
 
-func (t *MCPTool) largeTextArtifactFallback(text string, err error) *ToolResult {
+func (t *MCPTool) largeTextArtifactFallback(text, excerpt string, err error) *ToolResult {
 	size := utf8.RuneCountInString(text)
 	logger.WarnCF("tool", "Failed to persist large MCP text artifact", map[string]any{
 		"server": t.serverName,
@@ -653,12 +681,23 @@ func (t *MCPTool) largeTextArtifactFallback(text string, err error) *ToolResult 
 		"chars":  size,
 		"error":  err.Error(),
 	})
-	return &ToolResult{
-		ForLLM: fmt.Sprintf(
-			"[MCP returned a large text result (%d chars); omitted from model context because artifact persistence failed.]",
-			size,
-		),
+	return &ToolResult{ForLLM: toolshared.TruncatedResultNotice(size, "") + excerpt}
+}
+
+func payloadOmitted(llmText string) bool {
+	return strings.Contains(llmText, largeBase64OmittedMessage) || strings.Contains(llmText, inlineMediaOmittedMessage)
+}
+
+// excerptStartAndEnd keeps the first three quarters and the last quarter of
+// limit runes of text, or all of it when it fits.
+func excerptStartAndEnd(text string, limit int) string {
+	total := utf8.RuneCountInString(text)
+	if total <= limit {
+		return text
 	}
+	head := limit * 3 / 4
+	start, end := toolshared.HeadAndTail(text, head, limit-head)
+	return start + toolshared.OmittedOutputMarker(total-limit) + end
 }
 
 func (t *MCPTool) storeEmbeddedResource(ctx context.Context, content *mcp.EmbeddedResource) (string, string, string) {

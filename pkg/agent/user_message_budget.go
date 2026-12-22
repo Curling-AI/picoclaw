@@ -20,6 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // earlierMessageNote matches the note a trim leaves, in a message sent again
@@ -271,8 +272,8 @@ func (al *AgentLoop) takeSubTurnResults(ctx context.Context, ts *turnState, n in
 func omittedMessageMarker(total, omitted int, savedPath string, earlier []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\n[… %d of this message's %d characters omitted, too long for the conversation. "+
-		"The full message is saved at %s%s (offset/length) or search it with grep …]",
-		omitted, total, savedPath, savedToolOutputSuffix)
+		"The full message is saved at %s%s or search it with grep …]",
+		omitted, total, savedPath, toolshared.SavedOutputSuffix)
 	for _, note := range earlier {
 		b.WriteString(earlierNotePrefix + note)
 	}
