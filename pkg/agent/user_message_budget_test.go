@@ -494,37 +494,57 @@ func TestAClearThatKeepsSavedMessagesSaysTheHistoryWent(t *testing.T) {
 
 // The full message is saved before the turn takes the session's lock to append
 // it. A /clear in another process in between took the copy, and the message
-// went into the history naming a file that was gone.
+// went into the history naming a file that was gone: the append writes it
+// again, and a copy it cannot write keeps the message out.
 func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.T) {
-	workspace := t.TempDir()
-	open := func() *session.JSONLBackend {
-		store, err := memory.NewJSONLStore(filepath.Join(workspace, "sessions"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
-		return session.NewJSONLBackend(store)
-	}
-	turnStore, elsewhere := open(), open()
-	const key = "agent:main:raced"
-	ts := readerTurn(t)
-	ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
-	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
-	trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
-	if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
-		t.Fatal(err)
-	}
-	if entries, _ := os.ReadDir(savedMessages.dir(workspace)); len(entries) != 0 {
-		t.Fatalf("the clear left %d saved files: the race did not happen", len(entries))
-	}
+	for name, writable := range map[string]bool{"written again": true, "cannot be written": false} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			open := func() *session.JSONLBackend {
+				store, err := memory.NewJSONLStore(filepath.Join(workspace, "sessions"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
+				return session.NewJSONLBackend(store)
+			}
+			turnStore, elsewhere := open(), open()
+			const key = "agent:main:raced"
+			ts := readerTurn(t)
+			ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
+			full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+			trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
+			if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			dir := savedMessages.dir(workspace)
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Fatalf("the clear left %d saved files: the race did not happen", len(entries))
+			}
+			if !writable { // a file in the folder's place
+				if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dir, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	ts.appendHistoryMessage(userPromptMessage(trimmed, nil))
+			ts.appendHistoryMessage(userPromptMessage(trimmed, nil))
 
-	history := elsewhere.GetHistory(key)
-	if len(history) != 1 {
-		t.Fatalf("the history holds %d messages, want the one appended after the clear", len(history))
+			history := elsewhere.GetHistory(key)
+			if !writable {
+				if len(history) != 0 {
+					t.Fatal("the message went in naming a copy that is not there")
+				}
+				return
+			}
+			if len(history) != 1 {
+				t.Fatalf("the history holds %d messages, want the one appended after the clear", len(history))
+			}
+			savedMessage(t, "appended after the clear", history[0].Content, full)
+		})
 	}
-	savedMessage(t, "appended after the clear", history[0].Content, full)
 }
 
 type aliasedSessions interface {
