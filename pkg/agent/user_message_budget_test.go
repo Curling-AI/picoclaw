@@ -496,18 +496,31 @@ func TestAClearThatKeepsSavedMessagesSaysTheHistoryWent(t *testing.T) {
 	}
 }
 
+// ingestCounter counts the messages a turn hands its context manager.
+type ingestCounter struct {
+	noopContextManager
+	ingested int
+}
+
+func (c *ingestCounter) Ingest(context.Context, *IngestRequest) error {
+	c.ingested++
+	return nil
+}
+
 // A /clear elsewhere between the save and the append took the copy: the append
-// writes it again, and one it cannot write keeps the message out.
+// writes it again, and one it cannot write keeps the message out of the history,
+// and out of what the turn records and its context manager keeps.
 func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.T) {
 	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
 	// The turn's prompt goes in with a receipt when the loop observes them, as the gateway's does.
-	appends := map[string]func(*turnState, providers.Message){
-		"appended": func(ts *turnState, message providers.Message) { ts.appendHistoryMessage(message) },
-		"appended with a receipt": func(ts *turnState, message providers.Message) {
-			al := &AgentLoop{cfg: &config.Config{}}
+	appends := map[string]func(*AgentLoop, *turnState, providers.Message){
+		"a message the turn takes in": func(al *AgentLoop, ts *turnState, message providers.Message) {
+			ts.persistTurnMessage(t.Context(), al, message)
+		},
+		"the turn's prompt, with a receipt": func(al *AgentLoop, ts *turnState, message providers.Message) {
 			al.SetSessionHistoryReceiptObserver(func(string, []memory.CommittedHistoryMessage) {})
 			ts.historyRunID = uuid.NewString()
-			ts.appendUserPrompt(al, message)
+			ts.persistUserPrompt(t.Context(), al, message)
 		},
 	}
 	for name, appendTo := range appends {
@@ -526,7 +539,9 @@ func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.
 				const key = "agent:main:raced"
 				ts := readerTurn(t)
 				ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
-				trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
+				manager := &ingestCounter{}
+				al := &AgentLoop{cfg: &config.Config{}, contextManager: manager}
+				trimmed := al.boundUserMessage(ts, full)
 				if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
 					t.Fatal(err)
 				}
@@ -543,17 +558,18 @@ func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.
 					}
 				}
 
-				appendTo(ts, userPromptMessage(trimmed, nil))
+				appendTo(al, ts, userPromptMessage(trimmed, nil))
 
-				history := elsewhere.GetHistory(key)
-				if !writable {
-					if len(history) != 0 {
-						t.Fatal("the message went in naming a copy that is not there")
-					}
-					return
+				history, kept := elsewhere.GetHistory(key), 0
+				if writable {
+					kept = 1
 				}
-				if len(history) != 1 {
-					t.Fatalf("the history holds %d messages, want the one appended after the clear", len(history))
+				if len(history) != kept || len(ts.persistedMessages) != kept || manager.ingested != kept {
+					t.Fatalf("history %d, recorded %d, ingested %d; want %d each",
+						len(history), len(ts.persistedMessages), manager.ingested, kept)
+				}
+				if !writable {
+					return
 				}
 				savedMessage(t, "appended after the clear", history[0].Content, full)
 			})

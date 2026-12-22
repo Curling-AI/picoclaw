@@ -75,6 +75,10 @@ func (al *AgentLoop) boundUserMessage(ts *turnState, content string) string {
 	return trimMessage(content, over, limit)
 }
 
+// errSavedCopyLost refuses the append of a message naming a saved copy that a
+// clear or a prune took and that could not be written again.
+var errSavedCopyLost = errors.New("saved message gone and not written again")
+
 // savedCopy is a full message the turn saved and trimmed to name it.
 type savedCopy struct {
 	texts               savedTexts
@@ -95,7 +99,7 @@ func (ts *turnState) rewriteSavedCopies(message providers.Message) func() error 
 	return func() error {
 		for _, saved := range named {
 			if _, err := saved.texts.save(ts.workspace, saved.stem, saved.content); err != nil {
-				return fmt.Errorf("rewrite saved message: %w", err)
+				return fmt.Errorf("%w: %w", errSavedCopyLost, err)
 			}
 		}
 		return nil
