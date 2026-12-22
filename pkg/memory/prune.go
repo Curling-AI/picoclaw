@@ -309,6 +309,13 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, purpose ...strin
 		return err
 	}
 	images = append(images, floorImages...)
+	// The hook removes what the kept history points at, so the lock is proven first.
+	if err = s.checkSessionLock(sanitized); err != nil {
+		return err
+	}
+	if err = s.beforeDeleteLocked(meta.Key); err != nil {
+		return err
+	}
 	if len(images)+len(artifacts) > 0 || s.requiresPublicHistoryCleanup() {
 		origin := "retention"
 		if len(purpose) > 0 {

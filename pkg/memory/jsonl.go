@@ -1151,7 +1151,15 @@ func (s *JSONLStore) setHistoryLocked(ctx context.Context, sessionKey string, fi
 			return err
 		}
 	}
-	return s.replaceHistory(ctx, sessionKey, filtered, meta)
+	if err := s.replaceHistory(ctx, sessionKey, filtered, meta); err != nil || !meta.publicHistoryClear {
+		return err
+	}
+	// The cleared history was all that pointed at what the hook removes. Its
+	// failure fails the clear, so clearing again retries it.
+	if err := s.checkSessionLock(sessionKey); err != nil {
+		return err
+	}
+	return s.beforeDeleteLocked(sessionKey)
 }
 
 // Compact physically rewrites the JSONL file, dropping all logically

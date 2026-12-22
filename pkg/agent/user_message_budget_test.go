@@ -439,6 +439,43 @@ func TestRetiringASessionRemovesItsSavedMessages(t *testing.T) {
 	savedMessage(t, "kept conversation", stored[at].Content, full)
 }
 
+// /clear takes what the conversation saved of the person's messages, and only
+// that: another conversation's copy of the same text stays readable.
+func TestClearingAConversationRemovesItsSavedMessages(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Tools.ReadFile.Enabled = true
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
+	t.Cleanup(al.Close)
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	const cleared, kept = "agent:main:cleared", "agent:main:kept"
+	for _, key := range []string{cleared, kept} {
+		if _, err := al.ProcessDirectWithChannel(context.Background(), full, key, "test", "chat1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := savedMessages.dir(cfg.Agents.Defaults.Workspace)
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("the two conversations saved %d files, want one each", len(entries))
+	}
+
+	if _, err := al.ProcessDirectWithChannel(context.Background(), "/clear", cleared, "test", "chat1"); err != nil {
+		t.Fatal(err)
+	}
+	sessions := al.GetRegistry().GetDefaultAgent().Sessions
+	if got := len(sessions.GetHistory(cleared)); got != 0 {
+		t.Fatalf("/clear left %d messages", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("%d saved files left, want the kept conversation's only", len(entries))
+	}
+	stored := sessions.GetHistory(kept)
+	at := slices.IndexFunc(stored, func(m providers.Message) bool { return strings.Contains(m.Content, full[:32]) })
+	if at < 0 {
+		t.Fatal("the kept conversation lacks its message")
+	}
+	savedMessage(t, "kept conversation", stored[at].Content, full)
+}
+
 type aliasedSessions interface {
 	EnsureSessionMetadata(key string, scope *session.SessionScope, aliases []string)
 	DeleteSession(key string) error

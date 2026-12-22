@@ -270,8 +270,8 @@ func (b *JSONLBackend) DeleteSession(key string) error {
 	return deleter.DeleteSession(context.Background(), b.resolveSessionKey(key))
 }
 
-// SetBeforeDelete installs what DeleteSession removes with each key it deletes
-// (see memory.JSONLStore.SetBeforeDelete).
+// SetBeforeDelete installs what goes with a session's history when it is
+// deleted, cleared or pruned (see memory.JSONLStore.SetBeforeDelete).
 func (b *JSONLBackend) SetBeforeDelete(fn func(sessionKey string) error) {
 	if store, ok := b.store.(interface {
 		SetBeforeDelete(fn func(sessionKey string) error)

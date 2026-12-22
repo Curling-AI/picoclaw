@@ -92,14 +92,15 @@ func (s *JSONLStore) DeleteSession(ctx context.Context, sessionKey string) error
 	return nil
 }
 
-// SetBeforeDelete installs what DeleteSession removes with each key it deletes,
-// for data kept per session outside its files.
+// SetBeforeDelete installs what goes with a session's history, for data kept per
+// session outside its files: it runs for each key DeleteSession deletes, after
+// ClearHistory empties a history, and before a prune removes a session's files.
 func (s *JSONLStore) SetBeforeDelete(fn func(sessionKey string) error) {
 	s.beforeDelete.Store(&fn)
 }
 
 // beforeDeleteLocked runs what SetBeforeDelete installed for key; the caller
-// holds key's lock and has passed every check that can refuse the delete.
+// holds key's lock and has passed every check that can refuse the removal.
 func (s *JSONLStore) beforeDeleteLocked(key string) error {
 	if fn := s.beforeDelete.Load(); fn != nil && *fn != nil {
 		return (*fn)(key)

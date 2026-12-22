@@ -202,7 +202,8 @@ func newAgentInstance(
 	if sessions == nil {
 		sessions = initSessionStore(sessionsDir)
 	}
-	// A deleted conversation takes the full messages saved under each of its keys.
+	// A deleted, cleared or pruned conversation takes the full messages saved
+	// under each of its keys.
 	if store, ok := sessions.(interface {
 		SetBeforeDelete(fn func(sessionKey string) error)
 	}); ok {

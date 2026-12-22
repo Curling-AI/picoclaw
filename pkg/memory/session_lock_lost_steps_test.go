@@ -216,22 +216,50 @@ func TestLostLockStopsADeletionIntent(t *testing.T) {
 	}
 }
 
-// A prune proves the lock once before its removals.
+// A prune proves the lock before its before-delete hook and again before its
+// removals.
 func TestLostLockStopsAPrune(t *testing.T) {
-	dir := t.TempDir()
-	key := "agent:main:direct:lost-prune"
-	a := openTwoStore(t, dir)
-	if err := a.UpsertSessionMeta(t.Context(), key, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	checks := failSessionLockCheck(t, a, 1)
+	for name, c := range map[string]struct{ nth, hooked int }{
+		"before-the-hook": {nth: 1, hooked: 0},
+		"after-the-hook":  {nth: 2, hooked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			key := "agent:main:direct:lost-prune-" + name
+			a := openTwoStore(t, dir)
+			if err := a.UpsertSessionMeta(t.Context(), key, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			hooked := 0
+			a.SetBeforeDelete(func(string) error { hooked++; return nil })
+			checks := failSessionLockCheck(t, a, c.nth)
 
-	removed, err := a.PruneEmptySessions(time.Minute, time.Now().Add(time.Hour), nil)
-	if !errors.Is(err, ErrSessionLockLost) || len(removed) != 0 || *checks != 1 {
-		t.Fatalf("PruneEmptySessions = %v, %v after %d Checks; want ErrSessionLockLost at the first, nothing removed",
-			removed, err, *checks)
+			removed, err := a.PruneEmptySessions(time.Minute, time.Now().Add(time.Hour), nil)
+			if !errors.Is(err, ErrSessionLockLost) || len(removed) != 0 || *checks != c.nth || hooked != c.hooked {
+				t.Fatalf("PruneEmptySessions = %v, %v after %d Checks and %d hooks; want ErrSessionLockLost at check %d, after %d",
+					removed, err, *checks, hooked, c.nth, c.hooked)
+			}
+			requireSessionKept(t, a, dir, key)
+		})
 	}
-	requireSessionKept(t, a, dir, key)
+}
+
+// A clear proves the lock before its before-delete hook, once the empty history
+// is written. Checks 1 to 3 are the write's own.
+func TestLostLockStopsTheHookOfAClear(t *testing.T) {
+	dir := t.TempDir()
+	key := "agent:main:direct:lost-clear"
+	a := openTwoStore(t, dir)
+	addTwoStore(t, a, key, "one", "two")
+	a.SetBeforeDelete(func(string) error {
+		t.Error("the lost clear ran the before-delete hook")
+		return nil
+	})
+	checks := failSessionLockCheck(t, a, 4)
+
+	if err := a.ClearHistory(t.Context(), key); !errors.Is(err, ErrSessionLockLost) || *checks != 4 {
+		t.Fatalf("ClearHistory = %v after %d Checks, want ErrSessionLockLost at the fourth", err, *checks)
+	}
 }
 
 // The store runs sessionlock's real Check: its fsync failing, as after a lost
