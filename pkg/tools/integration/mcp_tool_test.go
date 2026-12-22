@@ -882,9 +882,6 @@ func TestMCPTool_Execute_LargeTextStoredAsArtifact(t *testing.T) {
 	if !strings.Contains(result.ForLLM, "FIRST ") || !strings.Contains(result.ForLLM, "LAST") {
 		t.Fatalf("expected the start and the end in ForLLM, got %q", result.ForLLM)
 	}
-	if n := utf8.RuneCountInString(result.ForLLM); n > largeTextExcerptRunes+500 {
-		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
-	}
 	if !strings.Contains(result.ForLLM, "The full output is saved at ") {
 		t.Fatalf("expected artifact note, got %q", result.ForLLM)
 	}
@@ -899,6 +896,11 @@ func TestMCPTool_Execute_LargeTextStoredAsArtifact(t *testing.T) {
 	path := strings.TrimSuffix(strings.TrimPrefix(tag, prefix), "]")
 	if !strings.HasPrefix(path, workspace) {
 		t.Fatalf("expected artifact inside workspace, got %q", path)
+	}
+	// The notice names the path, whose length depends on the temporary directory.
+	withoutPath := strings.Replace(result.ForLLM, path, "", 1)
+	if n := utf8.RuneCountInString(withoutPath); n > largeTextExcerptRunes+500 {
+		t.Fatalf("expected an excerpt of about %d runes, got %d", largeTextExcerptRunes, n)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
