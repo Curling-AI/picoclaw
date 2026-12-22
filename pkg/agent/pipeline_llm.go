@@ -659,25 +659,15 @@ func (p *Pipeline) CallLLM(
 			}
 		}
 
-		if isInvalidImageError(err) {
-			// A bad image, not a model without eyes: delegation reads the memo,
-			// so the rest of the turn sends the note instead, to any model.
-			// Outside the retry budget, like the case below. (seucaranguejo fork)
-			if withNote, marked := markImagesUnreadable(exec, exec.callMessages); marked {
-				resendWith(retry+1, "invalid_image",
-					"Provider refused an image as invalid; leaving it out for the rest of the turn", withNote)
-				retry--
-				continue
-			}
-		}
-
 		if exec.directImages && !exec.directImagesRefused && isRawImageRefusal(err) {
 			// VisionModels said this model reads these images, and it refused
 			// them: the turn goes the way it would without the list from here
 			// on, this call included, to the description or the vision model.
-			// The memo also settles a copy of an image in the history. Still on
-			// the same model with the images raw, the call goes on below, as it
-			// would without the list. (seucaranguejo fork)
+			// Before the invalid-image check, which would settle the images
+			// unread without asking the vision model. The memo also settles a
+			// copy of an image in the history. Still on the same model with the
+			// images raw, the call goes on below, as it would without the list.
+			// (seucaranguejo fork)
 			exec.directImagesRefused = true
 			from := exec.activeModel
 			if rerouteErr := p.rerouteTurnModel(turnCtx, ts, exec); rerouteErr != nil {
@@ -691,6 +681,18 @@ func (p *Pipeline) CallLLM(
 					"Model declared to read images refused them; routing them as without the list",
 					resend,
 				)
+				retry--
+				continue
+			}
+		}
+
+		if isInvalidImageError(err) {
+			// A bad image, not a model without eyes: delegation reads the memo,
+			// so the rest of the turn sends the note instead, to any model.
+			// Outside the retry budget, like the case below. (seucaranguejo fork)
+			if withNote, marked := markImagesUnreadable(exec, exec.callMessages); marked {
+				resendWith(retry+1, "invalid_image",
+					"Provider refused an image as invalid; leaving it out for the rest of the turn", withNote)
 				retry--
 				continue
 			}

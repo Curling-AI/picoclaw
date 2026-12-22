@@ -716,6 +716,9 @@ func TestImageTurn_DeclaredModelThatRefusesImagesGetsTheDescription(t *testing.T
 		errVisionUnsupportedFormat,
 		// A wording no list here knows: a client error on a call with raw images.
 		errors.New("API request failed:\n  Status: 400\n  Body:   {\"error\":{\"message\":\"Could not process image\"}}"),
+		// Wordings that read as an invalid image: the vision model may still decode it.
+		errUnsupportedImageData,
+		errInvalidBase64Image,
 	} {
 		provider := &scriptedTierProvider{visionResp: description, imageErr: refusal}
 		resp, err := runTextTierTurn(t, provider, tierTurn{vision: textTier})
@@ -730,13 +733,36 @@ func TestImageTurn_DeclaredModelThatRefusesImagesGetsTheDescription(t *testing.T
 			t.Fatalf("%v: turn calls = %+v, want the first one to carry the image", refusal, calls)
 		}
 		for i, c := range calls[1:] {
-			if c.model != "text-tier" || c.media || !strings.Contains(c.content, description) {
-				t.Fatalf("%v: call %d on %q with media=%v, want text-tier with the description and no image",
+			if c.model != "text-tier" || c.media || !strings.Contains(c.content, description) ||
+				strings.Contains(c.content, imageNotSeenNote) || strings.Contains(c.content, unreadableImageNote) {
+				t.Fatalf("%v: call %d on %q with media=%v, want text-tier with the description, no image and no note",
 					refusal, i+1, c.model, c.media)
 			}
 		}
 		if n := provider.delegationCalls(); n != 1 {
 			t.Fatalf("%v: vision sub-calls = %d, want 1", refusal, n)
+		}
+	}
+
+	// The vision model refuses the image as invalid too: the turn answers with
+	// the unreadable-image note, as it does without the list.
+	for name, vision := range map[string][]string{"without the list": nil, "listed": textTier} {
+		provider := &scriptedTierProvider{
+			visionErrs: []error{errUnsupportedImageData},
+			imageErr:   errUnsupportedImageData,
+		}
+		resp, err := runTextTierTurn(t, provider, tierTurn{vision: vision})
+		if err != nil {
+			t.Fatalf("%s, invalid for the vision model too: processMessage: %v", name, err)
+		}
+		calls := provider.turnCalls()
+		last := calls[len(calls)-1]
+		if resp != "answered by text-tier" || last.media || !strings.Contains(last.content, unreadableImageNote) {
+			t.Fatalf("%s, invalid for the vision model too: response = %q, last call media=%v, want text-tier "+
+				"answering with the unreadable-image note", name, resp, last.media)
+		}
+		if n := provider.delegationCalls(); n != 1 {
+			t.Fatalf("%s, invalid for the vision model too: vision sub-calls = %d, want 1", name, n)
 		}
 	}
 
