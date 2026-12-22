@@ -153,7 +153,7 @@ func TestPruneCronRuns_LogsTheHookFailuresOncePerSweep(t *testing.T) {
 		t.Fatalf("PruneCronRuns removed %d, err %v; want both runs", removed, err)
 	}
 	if lines := strings.Count(logged.String(), hookFailureKind); lines != 1 ||
-		!strings.Contains(logged.String(), "2 removed though") {
+		!strings.Contains(logged.String(), hookFailureKind+" for 2") {
 		t.Fatalf("the hook failures were logged %d times, want once with both runs:\n%s", lines, logged.String())
 	}
 }

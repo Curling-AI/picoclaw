@@ -208,8 +208,8 @@ type cronPruneFailure struct {
 
 var cronPruneFailureKinds = []error{ErrSessionLockLost, ErrSessionBusy, ErrHistoryRecoveryRequired}
 
-// hookFailureKind counts the runs removed though their before-delete hook
-// failed: they went, so they are not among those not removed.
+// hookFailureKind counts the runs whose before-delete hook failed: their removal
+// went on, and one that failed after it is also counted as not removed.
 const hookFailureKind = "before-delete hook failed"
 
 func (f cronPruneFailures) add(sanitized string, err error) {
@@ -242,8 +242,8 @@ func (f cronPruneFailures) retention() sessionRemoval {
 func (f cronPruneFailures) log() {
 	for _, kind := range slices.Sorted(maps.Keys(f)) {
 		if kind == hookFailureKind {
-			log.Printf("memory: prune cron runs: %d removed though their %s, first %s",
-				f[kind].count, kind, f[kind].first)
+			log.Printf("memory: prune cron runs: %s for %d, removed anyway, first %s",
+				kind, f[kind].count, f[kind].first)
 			continue
 		}
 		log.Printf("memory: prune cron runs: %d not removed (%s), first %s", f[kind].count, kind, f[kind].first)
@@ -319,6 +319,10 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionR
 	if err != nil {
 		return err
 	}
+	// What follows acts on meta.Key, the hook too: a meta naming another session would take its data.
+	if sanitizeKey(meta.Key) != sanitized {
+		return ErrHistoryOwnershipUnavailable
+	}
 	if meta, err = s.metaAfterOverdueCompaction(context.Background(), meta.Key, meta, s.readMeta); err != nil {
 		return err
 	}
@@ -340,11 +344,6 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionR
 		return err
 	}
 	images = append(images, floorImages...)
-	// The hook removes what meta.Key's history points at: a meta naming another
-	// session would take that session's data.
-	if sanitizeKey(meta.Key) != sanitized {
-		return ErrHistoryOwnershipUnavailable
-	}
 	if err = s.checkSessionLock(sanitized); err != nil {
 		return err
 	}

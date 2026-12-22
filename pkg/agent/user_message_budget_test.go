@@ -12,6 +12,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
@@ -498,52 +500,64 @@ func TestAClearThatKeepsSavedMessagesSaysTheHistoryWent(t *testing.T) {
 // writes it again, and one it cannot write keeps the message out.
 func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.T) {
 	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
-	for name, writable := range map[string]bool{"written again": true, "cannot be written": false} {
-		t.Run(name, func(t *testing.T) {
-			workspace := t.TempDir()
-			open := func() *session.JSONLBackend {
-				store, err := memory.NewJSONLStore(filepath.Join(workspace, "sessions"))
-				if err != nil {
+	// The turn's prompt goes in with a receipt when the loop observes them, as the gateway's does.
+	appends := map[string]func(*turnState, providers.Message){
+		"appended": func(ts *turnState, message providers.Message) { ts.appendHistoryMessage(message) },
+		"appended with a receipt": func(ts *turnState, message providers.Message) {
+			al := &AgentLoop{cfg: &config.Config{}}
+			al.SetSessionHistoryReceiptObserver(func(string, []memory.CommittedHistoryMessage) {})
+			ts.historyRunID = uuid.NewString()
+			ts.appendUserPrompt(al, message)
+		},
+	}
+	for name, appendTo := range appends {
+		for _, writable := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, copy writable %v", name, writable), func(t *testing.T) {
+				workspace := t.TempDir()
+				open := func() *session.JSONLBackend {
+					store, err := memory.NewJSONLStore(filepath.Join(workspace, "sessions"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
+					return session.NewJSONLBackend(store)
+				}
+				turnStore, elsewhere := open(), open()
+				const key = "agent:main:raced"
+				ts := readerTurn(t)
+				ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
+				trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
+				if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
 					t.Fatal(err)
 				}
-				store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
-				return session.NewJSONLBackend(store)
-			}
-			turnStore, elsewhere := open(), open()
-			const key = "agent:main:raced"
-			ts := readerTurn(t)
-			ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
-			trimmed := (&AgentLoop{cfg: &config.Config{}}).boundUserMessage(ts, full)
-			if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
-				t.Fatal(err)
-			}
-			dir := savedMessages.dir(workspace)
-			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-				t.Fatalf("the clear left %d saved files: the race did not happen", len(entries))
-			}
-			if !writable { // a file in the folder's place
-				if err := os.Remove(dir); err != nil {
-					t.Fatal(err)
+				dir := savedMessages.dir(workspace)
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Fatalf("the clear left %d saved files: the race did not happen", len(entries))
 				}
-				if err := os.WriteFile(dir, nil, 0o600); err != nil {
-					t.Fatal(err)
+				if !writable { // a file in the folder's place
+					if err := os.Remove(dir); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(dir, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
 
-			ts.appendHistoryMessage(userPromptMessage(trimmed, nil))
+				appendTo(ts, userPromptMessage(trimmed, nil))
 
-			history := elsewhere.GetHistory(key)
-			if !writable {
-				if len(history) != 0 {
-					t.Fatal("the message went in naming a copy that is not there")
+				history := elsewhere.GetHistory(key)
+				if !writable {
+					if len(history) != 0 {
+						t.Fatal("the message went in naming a copy that is not there")
+					}
+					return
 				}
-				return
-			}
-			if len(history) != 1 {
-				t.Fatalf("the history holds %d messages, want the one appended after the clear", len(history))
-			}
-			savedMessage(t, "appended after the clear", history[0].Content, full)
-		})
+				if len(history) != 1 {
+					t.Fatalf("the history holds %d messages, want the one appended after the clear", len(history))
+				}
+				savedMessage(t, "appended after the clear", history[0].Content, full)
+			})
+		}
 	}
 }
 

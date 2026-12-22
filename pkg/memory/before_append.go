@@ -4,8 +4,8 @@ import "context"
 
 type beforeAppendKey struct{}
 
-// WithBeforeAppend has the append ctx goes to run fn under the session's lock,
-// just before the write: a clear or a prune then finds what fn wrote. Its error refuses the append.
+// WithBeforeAppend makes AddMessage, AddFullMessage and AppendHistoryReceipt run fn under the
+// session's lock, just before the write, where a clear or a prune finds what fn wrote; its error refuses the append.
 func WithBeforeAppend(ctx context.Context, fn func() error) context.Context {
 	return context.WithValue(ctx, beforeAppendKey{}, fn)
 }
