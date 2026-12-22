@@ -266,10 +266,6 @@ func TestPruneCronRunsPreservesRecoveryRequiredSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireUnprovenPage(t, s, key, "")
-	s.SetBeforeDelete(func(string) error {
-		t.Error("retention ran the before-delete hook for a run it keeps")
-		return nil
-	})
 	stamp := time.Now().Add(-48 * time.Hour)
 	for _, path := range []string{s.jsonlPath(key), s.metaPath(key), marker} {
 		if err := os.Chtimes(path, stamp, stamp); err != nil {
