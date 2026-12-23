@@ -439,6 +439,27 @@ func TestRetiringASessionRemovesItsSavedMessages(t *testing.T) {
 	savedMessage(t, "kept conversation", stored[at].Content, full)
 }
 
+func TestNextSubTurnResultSkipsEmptyOnes(t *testing.T) {
+	al := NewAgentLoop(testConfig(t), bus.NewMessageBus(), &simpleMockProvider{})
+	t.Cleanup(al.Close)
+	ts := &turnState{pendingResults: make(chan *tools.ToolResult, 5)}
+	for _, result := range []*tools.ToolResult{{}, {ForLLM: "A"}, nil, {ForLLM: "B"}} {
+		ts.pendingResults <- result
+	}
+	close(ts.pendingResults)
+	var got []string
+	for {
+		msg, ok := al.nextSubTurnResult(ts)
+		if !ok {
+			break
+		}
+		got = append(got, msg.Content)
+	}
+	if len(got) != 2 || !strings.Contains(got[0], "A") || !strings.Contains(got[1], "B") {
+		t.Fatalf("took %q, want A and B", got)
+	}
+}
+
 type aliasedSessions interface {
 	EnsureSessionMetadata(key string, scope *session.SessionScope, aliases []string)
 	DeleteSession(key string) error
