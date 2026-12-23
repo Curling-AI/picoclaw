@@ -460,6 +460,9 @@ func (s *JSONLStore) recoverHistoryDeletion(ctx context.Context, key string, dat
 			return err
 		}
 	}
+	if intent.Purpose == retentionPurpose {
+		s.runRetentionHook(ctx, intent.Key)
+	}
 	if intent.PublicMediaCleanup {
 		if err = s.deletePublicHistoryArtifacts(intent.Key); err != nil {
 			return err
@@ -509,7 +512,7 @@ func (s *JSONLStore) forgetDeletedHistory(key string, pending bool) {
 // Automatic pruners can retry their previously authorized deletion without
 // rerunning a GC proof that intentionally removed one of its own artifacts.
 // Taking the lock may already have finished it (adoptedDeletion).
-func (s *JSONLStore) resumeHistoryDeletion(key string) (bool, error) {
+func (s *JSONLStore) resumeHistoryDeletion(ctx context.Context, key string) (bool, error) {
 	if s.adoptedDeletion(key) {
 		return true, nil
 	}
@@ -528,7 +531,7 @@ func (s *JSONLStore) resumeHistoryDeletion(key string) (bool, error) {
 		return false, nil
 	}
 	s.markHistoryPending(key)
-	return true, s.recoverHistoryDeletion(context.Background(), key, data)
+	return true, s.recoverHistoryDeletion(ctx, key, data)
 }
 
 // Discovery grants nothing: only a known, bounded, intact deletion variant is

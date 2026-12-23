@@ -9,8 +9,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -399,44 +402,215 @@ func TestTrimmingKeepsAnEarlierNoteTheCutWouldSplit(t *testing.T) {
 	}
 }
 
-// Deleting a conversation deletes what it saved of the person's messages, and
-// only that: another conversation's copy of the same text stays.
-func TestRetiringASessionRemovesItsSavedMessages(t *testing.T) {
+// savedConversations is a loop where each of keys sent the same message past
+// the limit, and the folder it saved them in.
+func savedConversations(t *testing.T, keys ...string) (*AgentLoop, string, string) {
+	t.Helper()
 	cfg := testConfig(t)
 	cfg.Tools.ReadFile.Enabled = true
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &simpleMockProvider{response: "ack"})
 	t.Cleanup(al.Close)
 	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
-	const deleted, kept = "agent:main:deleted", "agent:main:kept"
-	for _, key := range []string{deleted, kept} {
+	for _, key := range keys {
 		if _, err := al.ProcessDirectWithChannel(context.Background(), full, key, "test", "chat1"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	dir := savedMessages.dir(cfg.Agents.Defaults.Workspace)
-	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
-		t.Fatalf("the two conversations saved %d files, want one each", len(entries))
+	if entries, _ := os.ReadDir(dir); len(entries) != len(keys) {
+		t.Fatalf("the conversations saved %d files, want one each", len(entries))
 	}
+	return al, dir, full
+}
 
-	sessions := al.GetRegistry().GetDefaultAgent().Sessions
-	deleter, ok := sessions.(interface{ DeleteSession(key string) error })
-	if !ok {
-		t.Fatal("fixture lacks session deletion")
+// Deleting or clearing a conversation takes what it saved of the person's
+// messages, and only that: another conversation's copy of the same text stays.
+func TestRemovingAConversationRemovesItsSavedMessages(t *testing.T) {
+	const removed, kept = "agent:main:removed", "agent:main:kept"
+	for _, tc := range []struct {
+		name   string
+		remove func(t *testing.T, al *AgentLoop, sessions session.SessionStore)
+	}{
+		{"deleted", func(t *testing.T, al *AgentLoop, sessions session.SessionStore) {
+			deleter, ok := sessions.(interface{ DeleteSession(key string) error })
+			if !ok {
+				t.Fatal("fixture lacks session deletion")
+			}
+			if err := al.RetireSession(t.Context(), removed, func() error { return deleter.DeleteSession(removed) }); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"cleared", func(t *testing.T, al *AgentLoop, sessions session.SessionStore) {
+			reply, err := al.ProcessDirectWithChannel(context.Background(), "/clear", removed, "test", "chat1")
+			if err != nil || reply != "Chat history cleared!" {
+				t.Fatalf("/clear answered %q, err %v", reply, err)
+			}
+			if got := len(sessions.GetHistory(removed)); got != 0 {
+				t.Fatalf("/clear left %d messages", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			al, dir, full := savedConversations(t, removed, kept)
+			sessions := al.GetRegistry().GetDefaultAgent().Sessions
+
+			tc.remove(t, al, sessions)
+
+			if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+				t.Fatalf("%d saved files left, want the kept conversation's only", len(entries))
+			}
+			stored := sessions.GetHistory(kept)
+			at := slices.IndexFunc(stored, func(m providers.Message) bool {
+				return strings.Contains(m.Content, full[:32])
+			})
+			if at < 0 {
+				t.Fatal("the kept conversation lacks its message")
+			}
+			savedMessage(t, "kept conversation", stored[at].Content, full)
+		})
 	}
-	remove := func() error { return deleter.DeleteSession(deleted) }
-	if err := al.RetireSession(t.Context(), deleted, remove); err != nil {
+}
+
+type failingPublicCleanup struct{ testPublicProjector }
+
+func (failingPublicCleanup) DeleteSession(string) error { return syscall.EIO }
+
+// A /clear whose public media cleanup is left for the store's recovery is a
+// clear: the history and the saved messages went.
+func TestAClearWithItsRecoveryPendingIsAClear(t *testing.T) {
+	const cleared = "agent:main:cleared"
+	al, dir, _ := savedConversations(t, cleared)
+	al.SetPublicHistoryProjector(func(string) memory.PublicHistoryProjector { return failingPublicCleanup{} })
+
+	reply, err := al.ProcessDirectWithChannel(context.Background(), "/clear", cleared, "test", "chat1")
+	if err != nil || reply != "Chat history cleared!" {
+		t.Fatalf("/clear answered %q, err %v", reply, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("/clear left %d saved files", len(entries))
+	}
+}
+
+// A /clear that empties the history but cannot take the saved messages says
+// the history went: clearing again would take what was said since. What went
+// wrong, with its path, stays in the log.
+func TestAClearThatKeepsSavedMessagesSaysTheHistoryWent(t *testing.T) {
+	const cleared = "agent:main:cleared"
+	al, dir, _ := savedConversations(t, cleared)
+	// A file in the folder's place: listing it fails.
+	if err := os.Rename(dir, dir+".moved"); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("%d saved files left, want the kept conversation's only", len(entries))
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	stored := sessions.GetHistory(kept)
-	at := slices.IndexFunc(stored, func(m providers.Message) bool { return strings.Contains(m.Content, full[:32]) })
-	if at < 0 {
-		t.Fatal("the kept conversation lacks its message")
+
+	reply, err := al.ProcessDirectWithChannel(context.Background(), "/clear", cleared, "test", "chat1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	savedMessage(t, "kept conversation", stored[at].Content, full)
+	if want := "Chat history cleared! Some saved copies of long messages could not be deleted."; reply != want {
+		t.Fatalf("/clear answered %q, want %q", reply, want)
+	}
+	if got := len(al.GetRegistry().GetDefaultAgent().Sessions.GetHistory(cleared)); got != 0 {
+		t.Fatalf("/clear left %d messages", got)
+	}
+}
+
+// ingestCounter counts the messages a turn hands its context manager.
+type ingestCounter struct {
+	noopContextManager
+	ingested int
+}
+
+func (c *ingestCounter) Ingest(context.Context, *IngestRequest) error {
+	c.ingested++
+	return nil
+}
+
+// A /clear elsewhere between the save and the append took the copy: the append
+// writes it again, and one it cannot write keeps the message out of the history,
+// and out of what the turn records and its context manager keeps.
+func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.T) {
+	full := "start of the message " + strings.Repeat("m", config.DefaultToolMaxResultChars) + " end of the message"
+	// The turn's prompt goes in with a receipt when the loop observes them, as the gateway's does.
+	appends := map[string]func(*AgentLoop, *turnState, providers.Message){
+		"a message the turn takes in": func(al *AgentLoop, ts *turnState, message providers.Message) {
+			ts.persistTurnMessage(t.Context(), al, message)
+		},
+		"the turn's prompt, with a receipt": func(al *AgentLoop, ts *turnState, message providers.Message) {
+			al.SetSessionHistoryReceiptObserver(func(string, []memory.CommittedHistoryMessage) {})
+			ts.historyRunID = uuid.NewString()
+			ts.persistUserPrompt(t.Context(), al, message)
+		},
+	}
+	for name, appendTo := range appends {
+		for _, writable := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, copy writable %v", name, writable), func(t *testing.T) {
+				workspace := t.TempDir()
+				open := func() *session.JSONLBackend {
+					store, err := memory.NewJSONLStoreWithBeforeDelete(
+						filepath.Join(workspace, "sessions"),
+						func(key string) error { return removeSavedMessages(workspace, key) },
+					)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return session.NewJSONLBackend(store)
+				}
+				turnStore, elsewhere := open(), open()
+				const key = "agent:main:raced"
+				ts := readerTurn(t)
+				ts.workspace, ts.sessionKey, ts.agent.Sessions = workspace, key, turnStore
+				manager := &ingestCounter{}
+				al := &AgentLoop{cfg: &config.Config{}, contextManager: manager}
+				trimmed := al.boundUserMessage(ts, full)
+				if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				dir := savedMessages.dir(workspace)
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Fatalf("the clear left %d saved files: the race did not happen", len(entries))
+				}
+				if !writable { // a file in the folder's place
+					if err := os.Remove(dir); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(dir, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				appendTo(al, ts, userPromptMessage(trimmed, nil))
+
+				history, kept := elsewhere.GetHistory(key), 0
+				if writable {
+					kept = 1
+				}
+				if len(history) != kept || len(ts.persistedMessages) != kept || manager.ingested != kept {
+					t.Fatalf("history %d, recorded %d, ingested %d; want %d each",
+						len(history), len(ts.persistedMessages), manager.ingested, kept)
+				}
+				if writable {
+					savedMessage(t, "appended after the clear", history[0].Content, full)
+				} else if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+
+				// Its append over, a reply naming the copy does not bring back what a clear took.
+				if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				ts.persistTurnMessage(t.Context(), al, providers.Message{Role: "assistant", Content: trimmed})
+				if got := len(elsewhere.GetHistory(key)); got != 1 {
+					t.Fatalf("history holds %d messages after the reply, want it alone", got)
+				}
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Fatalf("the reply wrote %d cleared messages again", len(entries))
+				}
+			})
+		}
+	}
 }
 
 func TestNextSubTurnResultSkipsEmptyOnes(t *testing.T) {

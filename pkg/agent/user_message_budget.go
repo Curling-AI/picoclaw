@@ -58,7 +58,8 @@ func (al *AgentLoop) boundUserMessage(ts *turnState, content string) string {
 		return content
 	}
 	key := canonicalSessionKey(ts.agent.Sessions, ts.sessionKey)
-	over, ok := savedMessagesOf(key).saveOversized(ts, savedMessageStem(key), content, limit)
+	saved := savedCopy{texts: savedMessagesOf(key), stem: savedMessageStem(key), content: content}
+	over, ok := saved.texts.saveOversized(ts, saved.stem, content, limit)
 	if !ok {
 		return content
 	}
@@ -67,7 +68,52 @@ func (al *AgentLoop) boundUserMessage(ts *turnState, content string) string {
 		return content
 	}
 	logger.WarnCF("agent", "Message over the limit; trimmed before entering the turn", over.fields)
+	saved.path = over.path
+	ts.savedCopiesMu.Lock()
+	ts.savedCopies = append(ts.savedCopies, saved)
+	ts.savedCopiesMu.Unlock()
 	return trimMessage(content, over, limit)
+}
+
+// errSavedCopyLost refuses the append of a message naming a saved copy that a
+// clear or a prune took and that could not be written again.
+var errSavedCopyLost = errors.New("saved message gone and not written again")
+
+// savedCopy is a full message the turn saved and trimmed to name it.
+type savedCopy struct {
+	texts               savedTexts
+	stem, content, path string
+}
+
+// rewriteSavedCopies writes again, under the lock of message's append, the copies
+// it names: a clear or prune elsewhere since their save took them. Nil for none.
+func (ts *turnState) rewriteSavedCopies(message providers.Message) func() error {
+	ts.savedCopiesMu.Lock()
+	named := slices.DeleteFunc(slices.Clone(ts.savedCopies), func(saved savedCopy) bool {
+		return !strings.Contains(message.Content, saved.path)
+	})
+	ts.savedCopiesMu.Unlock()
+	if len(named) == 0 {
+		return nil
+	}
+	return func() error {
+		for _, saved := range named {
+			if _, err := saved.texts.save(ts.workspace, saved.stem, saved.content); err != nil {
+				return fmt.Errorf("%w: %w", errSavedCopyLost, err)
+			}
+		}
+		return nil
+	}
+}
+
+// forgetSavedCopies ends the rewrite of the copies message names once its append
+// is over: a later message naming one must not bring back what a clear took.
+func (ts *turnState) forgetSavedCopies(message providers.Message) {
+	ts.savedCopiesMu.Lock()
+	defer ts.savedCopiesMu.Unlock()
+	ts.savedCopies = slices.DeleteFunc(ts.savedCopies, func(saved savedCopy) bool {
+		return strings.Contains(message.Content, saved.path)
+	})
 }
 
 // trimMessage keeps content's start and end within limit runes, joined by a

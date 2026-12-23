@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
@@ -106,7 +105,7 @@ type SessionMeta struct {
 type JSONLStore struct {
 	publicProjectionMu sync.RWMutex
 	publicProjector    PublicHistoryProjector
-	beforeDelete       atomic.Pointer[func(sessionKey string) error]
+	beforeDelete       func(sessionKey string) error
 	dir                string
 	locks              [numLockShards]sync.Mutex
 	readRecoveryMu     sync.Mutex
@@ -164,12 +163,22 @@ type JSONLStore struct {
 
 // NewJSONLStore creates a new JSONL-backed store rooted at dir.
 func NewJSONLStore(dir string) (*JSONLStore, error) {
+	return NewJSONLStoreWithBeforeDelete(dir, nil)
+}
+
+// NewJSONLStoreWithBeforeDelete also takes what goes with a session's history,
+// for data kept per session outside its files: it runs for each key DeleteSession
+// deletes, after ClearHistory empties a history, before a prune removes an empty
+// session's files and after the retention removes a cron run's. Opening the store
+// already finishes a removal cut short, which runs it.
+func NewJSONLStoreWithBeforeDelete(dir string, beforeDelete func(sessionKey string) error) (*JSONLStore, error) {
 	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("memory: create directory: %w", err)
 	}
 	store := &JSONLStore{
-		dir: dir, metaCache: make(map[string]SessionMeta), historyPending: make(map[string]bool),
+		dir: dir, beforeDelete: beforeDelete,
+		metaCache: make(map[string]SessionMeta), historyPending: make(map[string]bool),
 		historyMarkers: make(map[string]historyMarkerState),
 	}
 	if err := store.recoverPendingHistoryWrites(); err != nil {
@@ -953,6 +962,9 @@ func (s *JSONLStore) addMsg(ctx context.Context, sessionKey string, msg provider
 			meta.CreatedAt = now
 		}
 		meta.UpdatedAt = now
+		if err := runBeforeAppend(ctx); err != nil {
+			return err
+		}
 		return s.appendHistoryMessages(sessionKey, []providers.Message{message}, meta)
 	})
 }
@@ -1151,7 +1163,20 @@ func (s *JSONLStore) setHistoryLocked(ctx context.Context, sessionKey string, fi
 			return err
 		}
 	}
-	return s.replaceHistory(ctx, sessionKey, filtered, meta)
+	writeErr := s.replaceHistory(ctx, sessionKey, filtered, meta)
+	if !meta.publicHistoryClear || (writeErr != nil && !errors.Is(writeErr, ErrHistoryInputCommitted)) {
+		return writeErr
+	}
+	// The cleared history was all that pointed at what the hook removes, also
+	// when it is written and only its recovery, which runs no hook, is pending.
+	hookErr := s.checkSessionLock(sessionKey)
+	if hookErr == nil {
+		hookErr = s.beforeDeleteLocked(sessionKey)
+	}
+	if hookErr != nil {
+		return errors.Join(fmt.Errorf("%w: %w", ErrHistoryClearedDataKept, hookErr), writeErr)
+	}
+	return writeErr
 }
 
 // Compact physically rewrites the JSONL file, dropping all logically

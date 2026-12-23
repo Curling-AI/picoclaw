@@ -197,16 +197,12 @@ func newAgentInstance(
 	sessionsDir := filepath.Join(workspace, "sessions")
 	var sessions session.SessionStore
 	if open != nil {
-		sessions = open(sessionsDir)
+		sessions = open(sessionsDir) // opened here before, with this hook
 	}
 	if sessions == nil {
-		sessions = initSessionStore(sessionsDir)
-	}
-	// A deleted conversation takes the full messages saved under each of its keys.
-	if store, ok := sessions.(interface {
-		SetBeforeDelete(fn func(sessionKey string) error)
-	}); ok {
-		store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
+		// The full messages saved under a key go with it: all of a deleted
+		// conversation's keys, the conversation's own when it is cleared or pruned.
+		sessions = initSessionStore(sessionsDir, func(key string) error { return removeSavedMessages(workspace, key) })
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
@@ -924,8 +920,8 @@ func closeUnreferencedStatefulProviders(
 // It uses the JSONL store by default and auto-migrates legacy JSON sessions.
 // Falls back to SessionManager if the JSONL store cannot be initialized or
 // if migration fails (which indicates the store cannot write reliably).
-func initSessionStore(dir string) session.SessionStore {
-	store, err := memory.NewJSONLStore(dir)
+func initSessionStore(dir string, beforeDelete func(sessionKey string) error) session.SessionStore {
+	store, err := memory.NewJSONLStoreWithBeforeDelete(dir, beforeDelete)
 	if err != nil {
 		logger.WarnCF("agent", "Memory JSONL store init failed; falling back to json sessions",
 			map[string]any{"error": err.Error()})

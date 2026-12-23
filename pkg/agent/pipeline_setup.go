@@ -177,10 +177,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	mark("context_budget")
 	if !ts.opts.NoHistory && (strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0) {
-		rootMsg := userPromptMessage(userMessage, ts.media)
-		rootMsg = ts.appendUserPrompt(p.al, rootMsg)
-		ts.recordPersistedMessage(rootMsg)
-		ts.ingestMessage(ctx, p.al, rootMsg)
+		ts.persistUserPrompt(ctx, p.al, userPromptMessage(userMessage, ts.media))
 	}
 	mark("append_prompt")
 

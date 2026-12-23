@@ -355,6 +355,9 @@ type turnState struct {
 	userMessage string
 	media       []string
 
+	savedCopiesMu sync.Mutex
+	savedCopies   []savedCopy
+
 	phase     TurnPhase
 	iteration int
 	// budgetStart is the iteration the turn last read a message the person
@@ -978,9 +981,25 @@ func (ts *turnState) persistTurnMessage(ctx context.Context, al *AgentLoop, msg 
 	if ts.opts.NoHistory {
 		return
 	}
-	ts.appendHistoryMessage(msg)
+	defer ts.forgetSavedCopies(msg)
+	// Refused by the history, it would name elsewhere a saved copy that is gone.
+	if !ts.appendHistoryMessage(msg) {
+		return
+	}
 	ts.recordPersistedMessage(msg)
 	ts.ingestMessage(ctx, al, msg)
+}
+
+// persistUserPrompt is persistTurnMessage for the message that opens the turn,
+// which goes in with a receipt when the loop observes them.
+func (ts *turnState) persistUserPrompt(ctx context.Context, al *AgentLoop, msg providers.Message) {
+	defer ts.forgetSavedCopies(msg)
+	stored, kept := ts.appendUserPrompt(al, msg)
+	if !kept {
+		return
+	}
+	ts.recordPersistedMessage(stored)
+	ts.ingestMessage(ctx, al, stored)
 }
 
 // recordSavedToolOutput notes a full output this turn saved under

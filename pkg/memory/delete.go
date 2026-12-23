@@ -35,7 +35,7 @@ import (
 // lock, and the delete fails, keeping the canonical meta, if it names one that
 // was not removed.
 //
-// The SetBeforeDelete hook runs per key after the checks that can refuse, before
+// The before-delete hook runs per key after the checks that can refuse, before
 // its files go; failing, it keeps that key's files and the canonical meta.
 //
 // Clearing a session (empty history, empty summary) is not a delete: the meta
@@ -92,19 +92,13 @@ func (s *JSONLStore) DeleteSession(ctx context.Context, sessionKey string) error
 	return nil
 }
 
-// SetBeforeDelete installs what DeleteSession removes with each key it deletes,
-// for data kept per session outside its files.
-func (s *JSONLStore) SetBeforeDelete(fn func(sessionKey string) error) {
-	s.beforeDelete.Store(&fn)
-}
-
-// beforeDeleteLocked runs what SetBeforeDelete installed for key; the caller
-// holds key's lock and has passed every check that can refuse the delete.
+// beforeDeleteLocked runs the store's before-delete hook for key; the caller
+// holds key's lock and has passed every check that can refuse the removal.
 func (s *JSONLStore) beforeDeleteLocked(key string) error {
-	if fn := s.beforeDelete.Load(); fn != nil && *fn != nil {
-		return (*fn)(key)
+	if s.beforeDelete == nil {
+		return nil
 	}
-	return nil
+	return s.beforeDelete(key)
 }
 
 // errAliasesAddedDuringDelete: the canonical meta named an alias the delete
@@ -278,7 +272,7 @@ func (s *JSONLStore) pruneIfEmpty(key string, cutoff time.Time, beforeRemove fun
 		return false, errSessionSkipped
 	}
 	defer unlock()
-	if resumed, err := s.resumeHistoryDeletion(key); resumed || err != nil {
+	if resumed, err := s.resumeHistoryDeletion(context.Background(), key); resumed || err != nil {
 		return resumed && err == nil, err
 	}
 
@@ -340,7 +334,7 @@ func (s *JSONLStore) pruneIfEmpty(key string, cutoff time.Time, beforeRemove fun
 			return false, fmt.Errorf("memory: prune empty sessions: %w", err)
 		}
 	}
-	if err := s.removeSessionFilesLocked(sanitizeKey(key), "empty"); err != nil {
+	if err := s.removeSessionFilesLocked(sanitizeKey(key), sessionRemoval{origin: "empty"}); err != nil {
 		return false, fmt.Errorf("memory: prune empty sessions: %w", err)
 	}
 	return true, nil

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -401,7 +403,18 @@ func (al *AgentLoop) buildCommandsRuntime(
 			// later, it would hand the old task to the next turn. Dropped first,
 			// so no flush can slip in between.
 			al.dropMirroredDeliveries(opts.SessionKey)
-			return al.contextManager.Clear(ctx, opts.SessionKey)
+			err := al.contextManager.Clear(ctx, opts.SessionKey)
+			if errors.Is(err, memory.ErrHistoryClearedDataKept) {
+				logger.WarnCF("agent", "History cleared; saved messages left behind",
+					map[string]any{"session_key": opts.SessionKey, "error": err.Error()})
+				return commands.ErrHistoryClearedCopiesKept
+			}
+			if errors.Is(err, memory.ErrHistoryInputCommitted) {
+				// The history is empty and the store finishes the rest by itself.
+				warnCommittedHistoryRecovery(opts.SessionKey, err)
+				return nil
+			}
+			return err
 		}
 
 		rt.AskSideQuestion = func(ctx context.Context, question string) (string, error) {
