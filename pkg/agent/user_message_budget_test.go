@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 
@@ -467,6 +468,26 @@ func TestRemovingAConversationRemovesItsSavedMessages(t *testing.T) {
 			}
 			savedMessage(t, "kept conversation", stored[at].Content, full)
 		})
+	}
+}
+
+type failingPublicCleanup struct{ testPublicProjector }
+
+func (failingPublicCleanup) DeleteSession(string) error { return syscall.EIO }
+
+// A /clear whose public media cleanup is left for the store's recovery is a
+// clear: the history and the saved messages went.
+func TestAClearWithItsRecoveryPendingIsAClear(t *testing.T) {
+	const cleared = "agent:main:cleared"
+	al, dir, _ := savedConversations(t, cleared)
+	al.SetPublicHistoryProjector(func(string) memory.PublicHistoryProjector { return failingPublicCleanup{} })
+
+	reply, err := al.ProcessDirectWithChannel(context.Background(), "/clear", cleared, "test", "chat1")
+	if err != nil || reply != "Chat history cleared!" {
+		t.Fatalf("/clear answered %q, err %v", reply, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("/clear left %d saved files", len(entries))
 	}
 }
 

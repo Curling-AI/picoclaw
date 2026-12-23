@@ -234,7 +234,7 @@ func (f cronPruneFailures) count(kind, sanitized string, err error) {
 // retention removes a cron run without waiting on its hook, whose copies the
 // folder's own bounds hold: a failure is counted for the sweep's log.
 func (f cronPruneFailures) retention() sessionRemoval {
-	return sessionRemoval{origin: "retention", hookFailed: func(sanitized string, err error) {
+	return sessionRemoval{origin: retentionPurpose, hookFailed: func(sanitized string, err error) {
 		f.count(hookFailureKind, sanitized, err)
 	}}
 }
@@ -264,7 +264,7 @@ func cronRunJob(sanitized string) (string, bool) {
 }
 
 func (s *JSONLStore) pruneSessionFilesLocked(sanitized string, cutoff time.Time, removal sessionRemoval) (bool, error) {
-	if resumed, err := s.resumeHistoryDeletion(sanitized); resumed || err != nil {
+	if resumed, err := s.resumeHistoryDeletion(removal.context(), sanitized); resumed || err != nil {
 		return resumed && err == nil, err
 	}
 	for _, path := range []string{
@@ -308,11 +308,37 @@ type sessionRemoval struct {
 	hookFailed func(sanitized string, err error)
 }
 
+// retentionPurpose is the origin of a cron run's removal, whose hook runs once
+// the run's history is gone: a removal that fails first must not leave a
+// history pointing at what the hook took.
+const retentionPurpose = "retention"
+
+type hookFailedKey struct{}
+
+// context carries hookFailed to the recovery of a deletion intent.
+func (r sessionRemoval) context() context.Context {
+	return context.WithValue(context.Background(), hookFailedKey{}, r.hookFailed)
+}
+
+// runRetentionHook runs the before-delete hook for a cron run whose history is
+// gone. Its failure stops nothing: it goes to the sweep in ctx, or to the log.
+func (s *JSONLStore) runRetentionHook(ctx context.Context, key string) {
+	err := s.beforeDeleteLocked(key)
+	if err == nil {
+		return
+	}
+	if failed, _ := ctx.Value(hookFailedKey{}).(func(string, error)); failed != nil {
+		failed(sanitizeKey(key), err)
+		return
+	}
+	log.Printf("memory: prune cron run %s: %s: %v", sanitizeKey(key), hookFailureKind, err)
+}
+
 func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionRemoval) error {
 	if err := s.requireSessionLock(sanitized); err != nil {
 		return err
 	}
-	if resumed, err := s.resumeHistoryDeletion(sanitized); resumed || err != nil {
+	if resumed, err := s.resumeHistoryDeletion(removal.context(), sanitized); resumed || err != nil {
 		return err
 	}
 	meta, err := s.readMeta(sanitized)
@@ -344,20 +370,20 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionR
 		return err
 	}
 	images = append(images, floorImages...)
-	if err = s.checkSessionLock(sanitized); err != nil {
-		return err
-	}
-	if err = s.beforeDeleteLocked(meta.Key); err != nil {
-		if removal.hookFailed == nil {
+	if removal.origin != retentionPurpose {
+		if err = s.checkSessionLock(sanitized); err != nil {
 			return err
 		}
-		removal.hookFailed(sanitized, err)
+		if err = s.beforeDeleteLocked(meta.Key); err != nil {
+			return err
+		}
 	}
 	if len(images)+len(artifacts) > 0 || s.requiresPublicHistoryCleanup() {
 		if err = s.beginHistoryDeletion(context.Background(), meta.Key, removal.origin, images, artifacts); err != nil {
 			return err
 		}
-		return s.recoverHistoryWrite(meta.Key)
+		_, err = s.recoverHistoryWriteFor(removal.context(), meta.Key, historyColdRecovery)
+		return err
 	}
 	// One proof of the lock before the removals start, not one per file.
 	if err = s.checkSessionLock(sanitized); err != nil {
@@ -381,6 +407,9 @@ func (s *JSONLStore) removeSessionFilesLocked(sanitized string, removal sessionR
 	}
 	if err := os.Remove(jsonlPath); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	if removal.origin == retentionPurpose {
+		s.runRetentionHook(removal.context(), meta.Key)
 	}
 	if err := os.Remove(s.historyRecoveryPath(sanitized)); err != nil && !os.IsNotExist(err) {
 		return err

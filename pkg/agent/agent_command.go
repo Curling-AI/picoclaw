@@ -409,6 +409,11 @@ func (al *AgentLoop) buildCommandsRuntime(
 					map[string]any{"session_key": opts.SessionKey, "error": err.Error()})
 				return commands.ErrHistoryClearedCopiesKept
 			}
+			if errors.Is(err, memory.ErrHistoryInputCommitted) {
+				// The history is empty and the store finishes the rest by itself.
+				warnCommittedHistoryRecovery(opts.SessionKey, err)
+				return nil
+			}
 			return err
 		}
 

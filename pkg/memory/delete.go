@@ -94,7 +94,8 @@ func (s *JSONLStore) DeleteSession(ctx context.Context, sessionKey string) error
 
 // SetBeforeDelete installs what goes with a session's history, for data kept per
 // session outside its files: it runs for each key DeleteSession deletes, after
-// ClearHistory empties a history, and before a prune removes a session's files.
+// ClearHistory empties a history, before a prune removes an empty session's files
+// and after the retention removes a cron run's.
 func (s *JSONLStore) SetBeforeDelete(fn func(sessionKey string) error) {
 	s.beforeDelete.Store(&fn)
 }
@@ -279,7 +280,7 @@ func (s *JSONLStore) pruneIfEmpty(key string, cutoff time.Time, beforeRemove fun
 		return false, errSessionSkipped
 	}
 	defer unlock()
-	if resumed, err := s.resumeHistoryDeletion(key); resumed || err != nil {
+	if resumed, err := s.resumeHistoryDeletion(context.Background(), key); resumed || err != nil {
 		return resumed && err == nil, err
 	}
 

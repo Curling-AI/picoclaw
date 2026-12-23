@@ -1,14 +1,13 @@
 package memory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,6 +58,61 @@ func TestClearHistory_RunsTheBeforeDeleteHookOnceTheHistoryIsEmpty(t *testing.T)
 	}
 	if want := []string{cleared, cleared}; !slices.Equal(ran, want) {
 		t.Fatalf("the hook ran for %v, want %v", ran, want)
+	}
+}
+
+// A clear whose public cleanup fails is written, and its recovery runs no hook:
+// the hook runs all the same, and the pending recovery is still reported.
+func TestClearHistory_RunsTheBeforeDeleteHookWithItsRecoveryPending(t *testing.T) {
+	for name, hookErr := range map[string]error{"hook runs": nil, "hook fails": errors.New("held")} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestStore(t)
+			const key = "agent:main:cleared"
+			store.SetPublicHistoryProjector(&publicCleanupFixture{fail: true})
+			if err := store.AddMessage(t.Context(), key, "user", "hello"); err != nil {
+				t.Fatal(err)
+			}
+			ran := 0
+			store.SetBeforeDelete(func(string) error { ran++; return hookErr })
+
+			err := store.ClearHistory(t.Context(), key)
+			if !errors.Is(err, ErrHistoryInputCommitted) || !errors.Is(err, syscall.EIO) ||
+				errors.Is(err, ErrHistoryClearedDataKept) != (hookErr != nil) || ran != 1 {
+				t.Fatalf("ClearHistory = %v after %d hooks", err, ran)
+			}
+			store.SetPublicHistoryProjector(&publicCleanupFixture{})
+			if history, err := store.GetHistory(t.Context(), key); err != nil || len(history) != 0 {
+				t.Fatalf("after the recovery: %d messages, err %v", len(history), err)
+			}
+		})
+	}
+}
+
+// A clear that never got to write keeps the history and what it points at.
+func TestClearHistory_AFailedWriteKeepsWhatTheHookTakes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	store := newTestStore(t)
+	const key = "agent:main:cleared"
+	if err := store.AddMessage(t.Context(), key, "user", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	store.SetBeforeDelete(func(string) error {
+		t.Error("a clear that failed ran the hook")
+		return nil
+	})
+	if err := os.Chmod(store.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store.dir, 0o700) })
+
+	err := store.ClearHistory(t.Context(), key)
+	if err == nil || errors.Is(err, ErrHistoryInputCommitted) || errors.Is(err, ErrHistoryClearedDataKept) {
+		t.Fatalf("ClearHistory = %v, want a failed write", err)
+	}
+	if history, err := store.GetHistory(t.Context(), key); err != nil || len(history) != 1 {
+		t.Fatalf("the failed clear left %d messages, err %v", len(history), err)
 	}
 }
 
@@ -135,26 +189,91 @@ func TestPruneCronRuns_RunsTheBeforeDeleteHookAndDoesNotWaitOnIt(t *testing.T) {
 	}
 }
 
+// A cron run whose removal fails before its history is gone keeps what that
+// history points at, and the sweep that removes it runs the hook.
+func TestPruneCronRuns_AFailedRemovalKeepsWhatTheHookTakes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	for name, projected := range projections {
+		t.Run(name, func(t *testing.T) {
+			store := projectedStore(t, projected)
+			const run = "agent:cron-job1-old"
+			if err := store.AddMessage(t.Context(), run, "user", "hello"); err != nil {
+				t.Fatal(err)
+			}
+			age(t, store, run, 30*24*time.Hour)
+			ran := 0
+			store.SetBeforeDelete(func(string) error { ran++; return nil })
+			if err := os.Chmod(store.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(store.dir, 0o700) })
+
+			if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 || ran != 0 {
+				t.Fatalf("a removal that failed counted %d runs and ran the hook %d times", removed, ran)
+			}
+			if history, err := store.GetHistory(t.Context(), run); err != nil || len(history) != 1 {
+				t.Fatalf("the kept run has %d messages, err %v", len(history), err)
+			}
+			if err := os.Chmod(store.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 1 || ran != 1 {
+				t.Fatalf("retry removed %d runs with %d hooks, err %v", removed, ran, err)
+			}
+		})
+	}
+}
+
+// A cron run's removal cut short after its intent is finished by whichever
+// store recovers it next, which runs the hook.
+func TestPruneCronRuns_AResumedRemovalRunsTheHook(t *testing.T) {
+	store := newTestStore(t)
+	store.SetPublicHistoryProjector(&publicCleanupFixture{fail: true})
+	const run = "agent:cron-job1-old"
+	if err := store.AddMessage(t.Context(), run, "user", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	age(t, store, run, 30*24*time.Hour)
+	if removed, _ := store.PruneCronRuns(7*24*time.Hour, time.Now()); removed != 0 {
+		t.Fatalf("the fixture's failed cleanup removed %d runs", removed)
+	}
+
+	reopened, err := NewJSONLStore(store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	reopened.SetBeforeDelete(func(key string) error { ran = append(ran, key); return nil })
+	reopened.SetPublicHistoryProjector(&publicCleanupFixture{})
+	if want := []string{run}; !slices.Equal(ran, want) || fileExists(reopened.historyRecoveryPath(run)) {
+		t.Fatalf("the resumed removal ran the hook for %v, want %v", ran, want)
+	}
+}
+
 // A sweep whose hook fails for every run says so once, with the count.
 func TestPruneCronRuns_LogsTheHookFailuresOncePerSweep(t *testing.T) {
-	store := newTestStore(t)
-	for _, run := range []string{"agent:cron-job1-old", "agent:cron-job1-older"} {
-		if err := store.AddMessage(t.Context(), run, "user", "hello"); err != nil {
-			t.Fatal(err)
-		}
-		age(t, store, run, 30*24*time.Hour)
-	}
-	store.SetBeforeDelete(func(string) error { return errors.New("held") })
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	for name, projected := range projections {
+		t.Run(name, func(t *testing.T) {
+			store := projectedStore(t, projected)
+			for _, run := range []string{"agent:cron-job1-old", "agent:cron-job1-older"} {
+				if err := store.AddMessage(t.Context(), run, "user", "hello"); err != nil {
+					t.Fatal(err)
+				}
+				age(t, store, run, 30*24*time.Hour)
+			}
+			store.SetBeforeDelete(func(string) error { return errors.New("held") })
+			logged := captureLog(t)
 
-	if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 2 {
-		t.Fatalf("PruneCronRuns removed %d, err %v; want both runs", removed, err)
-	}
-	if lines := strings.Count(logged.String(), hookFailureKind); lines != 1 ||
-		!strings.Contains(logged.String(), hookFailureKind+" for 2") {
-		t.Fatalf("the hook failures were logged %d times, want once with both runs:\n%s", lines, logged.String())
+			if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 2 {
+				t.Fatalf("PruneCronRuns removed %d, err %v; want both runs", removed, err)
+			}
+			got := logged.String()
+			if strings.Count(got, hookFailureKind) != 1 || !strings.Contains(got, hookFailureKind+" for 2") {
+				t.Fatalf("want the hook failures logged once with both runs:\n%s", got)
+			}
+		})
 	}
 }
 
