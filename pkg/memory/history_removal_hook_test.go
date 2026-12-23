@@ -14,6 +14,9 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
+// setBeforeDelete changes the hook of a store that is already open.
+func (s *JSONLStore) setBeforeDelete(fn func(sessionKey string) error) { s.beforeDelete = fn }
+
 // failingOnce records the keys the hook ran for and fails its first call.
 func failingOnce(ran *[]string) func(string) error {
 	return func(key string) error {
@@ -38,7 +41,7 @@ func TestClearHistory_RunsTheBeforeDeleteHookOnceTheHistoryIsEmpty(t *testing.T)
 		}
 	}
 	var ran []string
-	store.SetBeforeDelete(failingOnce(&ran))
+	store.setBeforeDelete(failingOnce(&ran))
 
 	if err := store.SetHistory(ctx, emptied, nil); err != nil {
 		t.Fatal(err)
@@ -73,7 +76,7 @@ func TestClearHistory_RunsTheBeforeDeleteHookWithItsRecoveryPending(t *testing.T
 				t.Fatal(err)
 			}
 			ran := 0
-			store.SetBeforeDelete(func(string) error { ran++; return hookErr })
+			store.setBeforeDelete(func(string) error { ran++; return hookErr })
 
 			err := store.ClearHistory(t.Context(), key)
 			if !errors.Is(err, ErrHistoryInputCommitted) || !errors.Is(err, syscall.EIO) ||
@@ -98,7 +101,7 @@ func TestClearHistory_AFailedWriteKeepsWhatTheHookTakes(t *testing.T) {
 	if err := store.AddMessage(t.Context(), key, "user", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	store.SetBeforeDelete(func(string) error {
+	store.setBeforeDelete(func(string) error {
 		t.Error("a clear that failed ran the hook")
 		return nil
 	})
@@ -140,7 +143,7 @@ func TestPruneEmptySessions_RunsTheBeforeDeleteHookBeforeTheFilesGo(t *testing.T
 			seedGhost(t, store, key)
 			age(t, store, key, 2*ghostIdle)
 			var ran []string
-			store.SetBeforeDelete(failingOnce(&ran))
+			store.setBeforeDelete(failingOnce(&ran))
 			keep := func(SessionMeta) error { return nil }
 
 			if removed, err := store.PruneEmptySessions(ghostIdle, time.Now(), keep); err == nil || len(removed) != 0 {
@@ -174,7 +177,7 @@ func TestPruneCronRuns_RunsTheBeforeDeleteHookAndDoesNotWaitOnIt(t *testing.T) {
 				age(t, store, key, 30*24*time.Hour)
 			}
 			var ran []string
-			store.SetBeforeDelete(failingOnce(&ran))
+			store.setBeforeDelete(failingOnce(&ran))
 
 			if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 1 {
 				t.Fatalf("PruneCronRuns removed %d, err %v; want the run despite the failed hook", removed, err)
@@ -204,7 +207,7 @@ func TestPruneCronRuns_AFailedRemovalKeepsWhatTheHookTakes(t *testing.T) {
 			}
 			age(t, store, run, 30*24*time.Hour)
 			ran := 0
-			store.SetBeforeDelete(func(string) error { ran++; return nil })
+			store.setBeforeDelete(func(string) error { ran++; return nil })
 			if err := os.Chmod(store.dir, 0o500); err != nil {
 				t.Fatal(err)
 			}
@@ -240,15 +243,43 @@ func TestPruneCronRuns_AResumedRemovalRunsTheHook(t *testing.T) {
 		t.Fatalf("the fixture's failed cleanup removed %d runs", removed)
 	}
 
-	reopened, err := NewJSONLStore(store.dir)
+	var ran []string
+	hook := func(key string) error { ran = append(ran, key); return nil }
+	reopened, err := NewJSONLStoreWithBeforeDelete(store.dir, hook)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ran []string
-	reopened.SetBeforeDelete(func(key string) error { ran = append(ran, key); return nil })
 	reopened.SetPublicHistoryProjector(&publicCleanupFixture{})
 	if want := []string{run}; !slices.Equal(ran, want) || fileExists(reopened.historyRecoveryPath(run)) {
 		t.Fatalf("the resumed removal ran the hook for %v, want %v", ran, want)
+	}
+}
+
+// Without public media to clean up, opening the store finishes a cron run's
+// removal cut short at one of its artifacts, and runs the hook.
+func TestOpeningTheStoreRunsTheHookOfAResumedRemoval(t *testing.T) {
+	store, key, _, _ := deletionRetrySource(t, true, false)
+	store.contentStorageFailure = func(_, phase string) error {
+		if phase == "remove" {
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := store.removeSessionFiles(sanitizeKey(key)); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the removal was not cut short: %v", err)
+	}
+
+	var ran []string
+	hook := func(key string) error { ran = append(ran, key); return nil }
+	reopened, err := NewJSONLStoreWithBeforeDelete(store.dir, hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(reopened.historyRecoveryPath(key)) || fileExists(reopened.jsonlPath(key)) {
+		t.Fatal("opening the store left the removal unfinished")
+	}
+	if want := []string{key}; !slices.Equal(ran, want) {
+		t.Fatalf("the hook ran for %v, want %v", ran, want)
 	}
 }
 
@@ -263,7 +294,7 @@ func TestPruneCronRuns_LogsTheHookFailuresOncePerSweep(t *testing.T) {
 				}
 				age(t, store, run, 30*24*time.Hour)
 			}
-			store.SetBeforeDelete(func(string) error { return errors.New("held") })
+			store.setBeforeDelete(func(string) error { return errors.New("held") })
 			logged := captureLog(t)
 
 			if removed, err := store.PruneCronRuns(7*24*time.Hour, time.Now()); err != nil || removed != 2 {
@@ -303,7 +334,7 @@ func TestPruneCronRuns_ARunItKeepsIsNotHooked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := newTestStore(t)
 			writeRun(t, store, run, meta)
-			store.SetBeforeDelete(func(key string) error {
+			store.setBeforeDelete(func(key string) error {
 				t.Errorf("retention ran the before-delete hook for %s", key)
 				return nil
 			})

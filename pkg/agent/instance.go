@@ -921,7 +921,7 @@ func closeUnreferencedStatefulProviders(
 // Falls back to SessionManager if the JSONL store cannot be initialized or
 // if migration fails (which indicates the store cannot write reliably).
 func initSessionStore(dir string, beforeDelete func(sessionKey string) error) session.SessionStore {
-	store, err := memory.NewJSONLStore(dir)
+	store, err := memory.NewJSONLStoreWithBeforeDelete(dir, beforeDelete)
 	if err != nil {
 		logger.WarnCF("agent", "Memory JSONL store init failed; falling back to json sessions",
 			map[string]any{"error": err.Error()})
@@ -930,9 +930,7 @@ func initSessionStore(dir string, beforeDelete func(sessionKey string) error) se
 
 	// Cron runs each leave a session behind; without this the directory grows
 	// forever and listing sessions (which reads every meta off EFS) eventually
-	// outruns the gateway timeout, emptying the web sidebar. Its first pass
-	// starts at once, so the hook is installed before it.
-	store.SetBeforeDelete(beforeDelete)
+	// outruns the gateway timeout, emptying the web sidebar.
 	startCronRunSweeper(store)
 
 	return session.NewJSONLBackend(store)

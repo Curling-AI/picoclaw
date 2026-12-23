@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/fileutil"
@@ -106,7 +105,7 @@ type SessionMeta struct {
 type JSONLStore struct {
 	publicProjectionMu sync.RWMutex
 	publicProjector    PublicHistoryProjector
-	beforeDelete       atomic.Pointer[func(sessionKey string) error]
+	beforeDelete       func(sessionKey string) error
 	dir                string
 	locks              [numLockShards]sync.Mutex
 	readRecoveryMu     sync.Mutex
@@ -164,12 +163,22 @@ type JSONLStore struct {
 
 // NewJSONLStore creates a new JSONL-backed store rooted at dir.
 func NewJSONLStore(dir string) (*JSONLStore, error) {
+	return NewJSONLStoreWithBeforeDelete(dir, nil)
+}
+
+// NewJSONLStoreWithBeforeDelete also takes what goes with a session's history,
+// for data kept per session outside its files: it runs for each key DeleteSession
+// deletes, after ClearHistory empties a history, before a prune removes an empty
+// session's files and after the retention removes a cron run's. Opening the store
+// already finishes a removal cut short, which runs it.
+func NewJSONLStoreWithBeforeDelete(dir string, beforeDelete func(sessionKey string) error) (*JSONLStore, error) {
 	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("memory: create directory: %w", err)
 	}
 	store := &JSONLStore{
-		dir: dir, metaCache: make(map[string]SessionMeta), historyPending: make(map[string]bool),
+		dir: dir, beforeDelete: beforeDelete,
+		metaCache: make(map[string]SessionMeta), historyPending: make(map[string]bool),
 		historyMarkers: make(map[string]historyMarkerState),
 	}
 	if err := store.recoverPendingHistoryWrites(); err != nil {

@@ -549,11 +549,13 @@ func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.
 			t.Run(fmt.Sprintf("%s, copy writable %v", name, writable), func(t *testing.T) {
 				workspace := t.TempDir()
 				open := func() *session.JSONLBackend {
-					store, err := memory.NewJSONLStore(filepath.Join(workspace, "sessions"))
+					store, err := memory.NewJSONLStoreWithBeforeDelete(
+						filepath.Join(workspace, "sessions"),
+						func(key string) error { return removeSavedMessages(workspace, key) },
+					)
 					if err != nil {
 						t.Fatal(err)
 					}
-					store.SetBeforeDelete(func(key string) error { return removeSavedMessages(workspace, key) })
 					return session.NewJSONLBackend(store)
 				}
 				turnStore, elsewhere := open(), open()

@@ -140,7 +140,7 @@ func TestLostLockStopsAnOwnersDelete(t *testing.T) {
 		key := "agent:main:direct:lost-delete"
 		a := openTwoStore(t, dir)
 		addTwoStore(t, a, key, "one", "two")
-		a.SetBeforeDelete(func(string) error {
+		a.setBeforeDelete(func(string) error {
 			t.Error("the lost delete ran the before-delete hook")
 			return nil
 		})
@@ -157,7 +157,7 @@ func TestLostLockStopsAnOwnersDelete(t *testing.T) {
 		a := openTwoStore(t, dir)
 		addTwoStore(t, a, key, "one", "two")
 		hooked := 0
-		a.SetBeforeDelete(func(string) error { hooked++; return nil })
+		a.setBeforeDelete(func(string) error { hooked++; return nil })
 		checks := failSessionLockCheck(t, a, 3)
 
 		err := a.DeleteSession(t.Context(), key)
@@ -231,7 +231,7 @@ func TestLostLockStopsAPrune(t *testing.T) {
 				t.Fatal(err)
 			}
 			hooked := 0
-			a.SetBeforeDelete(func(string) error { hooked++; return nil })
+			a.setBeforeDelete(func(string) error { hooked++; return nil })
 			checks := failSessionLockCheck(t, a, c.nth)
 
 			removed, err := a.PruneEmptySessions(time.Minute, time.Now().Add(time.Hour), nil)
@@ -251,7 +251,7 @@ func TestLostLockStopsTheHookOfAClear(t *testing.T) {
 	key := "agent:main:direct:lost-clear"
 	a := openTwoStore(t, dir)
 	addTwoStore(t, a, key, "one", "two")
-	a.SetBeforeDelete(func(string) error {
+	a.setBeforeDelete(func(string) error {
 		t.Error("the lost clear ran the before-delete hook")
 		return nil
 	})

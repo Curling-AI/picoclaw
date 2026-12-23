@@ -35,7 +35,7 @@ import (
 // lock, and the delete fails, keeping the canonical meta, if it names one that
 // was not removed.
 //
-// The SetBeforeDelete hook runs per key after the checks that can refuse, before
+// The before-delete hook runs per key after the checks that can refuse, before
 // its files go; failing, it keeps that key's files and the canonical meta.
 //
 // Clearing a session (empty history, empty summary) is not a delete: the meta
@@ -92,21 +92,13 @@ func (s *JSONLStore) DeleteSession(ctx context.Context, sessionKey string) error
 	return nil
 }
 
-// SetBeforeDelete installs what goes with a session's history, for data kept per
-// session outside its files: it runs for each key DeleteSession deletes, after
-// ClearHistory empties a history, before a prune removes an empty session's files
-// and after the retention removes a cron run's.
-func (s *JSONLStore) SetBeforeDelete(fn func(sessionKey string) error) {
-	s.beforeDelete.Store(&fn)
-}
-
-// beforeDeleteLocked runs what SetBeforeDelete installed for key; the caller
+// beforeDeleteLocked runs the store's before-delete hook for key; the caller
 // holds key's lock and has passed every check that can refuse the removal.
 func (s *JSONLStore) beforeDeleteLocked(key string) error {
-	if fn := s.beforeDelete.Load(); fn != nil && *fn != nil {
-		return (*fn)(key)
+	if s.beforeDelete == nil {
+		return nil
 	}
-	return nil
+	return s.beforeDelete(key)
 }
 
 // errAliasesAddedDuringDelete: the canonical meta named an alias the delete

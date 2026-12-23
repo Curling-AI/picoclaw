@@ -264,7 +264,7 @@ func TestDeleteSession_TheHookRunsForEveryKeyAndAFailureKeepsTheSession(t *testi
 		t.Fatal(err)
 	}
 	var ran []string
-	store.SetBeforeDelete(func(key string) error {
+	store.setBeforeDelete(func(key string) error {
 		ran = append(ran, key)
 		if key == legacy {
 			return errors.New("held")
@@ -279,7 +279,7 @@ func TestDeleteSession_TheHookRunsForEveryKeyAndAFailureKeepsTheSession(t *testi
 		t.Fatal("the failed hook let the alias or the canonical meta go")
 	}
 
-	store.SetBeforeDelete(func(key string) error { ran = append(ran, key); return nil })
+	store.setBeforeDelete(func(key string) error { ran = append(ran, key); return nil })
 	if err := store.DeleteSession(ctx, canonical); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
