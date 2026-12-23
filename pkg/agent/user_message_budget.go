@@ -277,16 +277,22 @@ func (al *AgentLoop) nextSubTurnResult(ts *turnState) (providers.Message, bool) 
 	if ts.pendingResults == nil {
 		return providers.Message{}, false
 	}
-	select {
-	case result, ok := <-ts.pendingResults:
-		if ok && result != nil && result.ForLLM != "" {
+	for {
+		select {
+		case result, ok := <-ts.pendingResults:
+			if !ok {
+				return providers.Message{}, false
+			}
+			if result == nil || result.ForLLM == "" {
+				continue // an empty result must not hold back the ones behind it
+			}
 			msg := subTurnResultPromptMessage(al.cfg.FilterSensitiveData(result.ForLLM))
 			msg.Content = al.boundUserMessage(ts, msg.Content)
 			return msg, true
+		default:
+			return providers.Message{}, false
 		}
-	default:
 	}
-	return providers.Message{}, false
 }
 
 // takeSubTurnResults takes up to n waiting subturn results into the turn.
