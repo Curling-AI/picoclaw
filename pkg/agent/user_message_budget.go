@@ -106,6 +106,16 @@ func (ts *turnState) rewriteSavedCopies(message providers.Message) func() error 
 	}
 }
 
+// forgetSavedCopies ends the rewrite of the copies message names once its append
+// is over: a later message naming one must not bring back what a clear took.
+func (ts *turnState) forgetSavedCopies(message providers.Message) {
+	ts.savedCopiesMu.Lock()
+	defer ts.savedCopiesMu.Unlock()
+	ts.savedCopies = slices.DeleteFunc(ts.savedCopies, func(saved savedCopy) bool {
+		return strings.Contains(message.Content, saved.path)
+	})
+}
+
 // trimMessage keeps content's start and end within limit runes, joined by a
 // note naming the saved message. A note an earlier trim left in the omitted
 // part goes along: it names where that part of the text went.

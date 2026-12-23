@@ -589,10 +589,23 @@ func TestAMessageSavedBeforeAClearElsewhereIsSavedAgainWithItsAppend(t *testing.
 					t.Fatalf("history %d, recorded %d, ingested %d; want %d each",
 						len(history), len(ts.persistedMessages), manager.ingested, kept)
 				}
-				if !writable {
-					return
+				if writable {
+					savedMessage(t, "appended after the clear", history[0].Content, full)
+				} else if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
 				}
-				savedMessage(t, "appended after the clear", history[0].Content, full)
+
+				// Its append over, a reply naming the copy does not bring back what a clear took.
+				if err := elsewhere.ClearHistoryContext(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				ts.persistTurnMessage(t.Context(), al, providers.Message{Role: "assistant", Content: trimmed})
+				if got := len(elsewhere.GetHistory(key)); got != 1 {
+					t.Fatalf("history holds %d messages after the reply, want it alone", got)
+				}
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Fatalf("the reply wrote %d cleared messages again", len(entries))
+				}
 			})
 		}
 	}

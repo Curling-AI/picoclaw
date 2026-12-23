@@ -981,6 +981,7 @@ func (ts *turnState) persistTurnMessage(ctx context.Context, al *AgentLoop, msg 
 	if ts.opts.NoHistory {
 		return
 	}
+	defer ts.forgetSavedCopies(msg)
 	// Refused by the history, it would name elsewhere a saved copy that is gone.
 	if !ts.appendHistoryMessage(msg) {
 		return
@@ -992,6 +993,7 @@ func (ts *turnState) persistTurnMessage(ctx context.Context, al *AgentLoop, msg 
 // persistUserPrompt is persistTurnMessage for the message that opens the turn,
 // which goes in with a receipt when the loop observes them.
 func (ts *turnState) persistUserPrompt(ctx context.Context, al *AgentLoop, msg providers.Message) {
+	defer ts.forgetSavedCopies(msg)
 	stored, kept := ts.appendUserPrompt(al, msg)
 	if !kept {
 		return
