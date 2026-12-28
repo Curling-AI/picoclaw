@@ -542,7 +542,8 @@ func (r *ToolRegistry) executeWithContext(
 			map[string]any{
 				"tool":     name,
 				"duration": duration.Milliseconds(),
-				"error":    toolshared.TrimToLimit(result.ForLLM, result.LLMLimit),
+				// Masked before the cut: half a key no longer looks like one.
+				"error": toolshared.TrimToLimit(redact.Text(result.ForLLM), result.LLMLimit),
 			})
 	} else if result.Async {
 		logger.InfoCF("tool", "Tool started (async)",

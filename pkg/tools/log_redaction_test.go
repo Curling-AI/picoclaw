@@ -142,3 +142,27 @@ func TestRunToolLoop_TrimsAResultWithItsOwnLimit(t *testing.T) {
 		}
 	}
 }
+
+// With a key in every line, both cuts fall on or next to one; the lengths move
+// them across all of it.
+func TestToolRegistry_ExecuteWithContext_LogsNoHalfKeyAtTheCut(t *testing.T) {
+	const start, end = "abcdefghijklmnopqrstu", "ABCDEFGHIJKLMNOPQRSTU"
+	line := "key sk-proj-" + start + "0123456789" + end + "\n"
+	readLog := captureLog(t)
+	r := NewToolRegistry()
+	for limit := 1000; limit < 1000+4*len(line); limit += 4 {
+		failing := newMockTool("exec", "runs a command")
+		failing.result = &ToolResult{ForLLM: strings.Repeat(line, 100), IsError: true, LLMLimit: limit}
+		r.Register(failing)
+		r.ExecuteWithContext(context.Background(), "exec", nil, "", "", nil)
+	}
+	logs := readLog()
+	if !strings.Contains(logs, "characters omitted") {
+		t.Fatal("the error was not trimmed")
+	}
+	for _, part := range []string{start[:8], end[len(end)-8:]} {
+		if strings.Contains(logs, part) {
+			t.Errorf("part of a key (%q) got into the log", part)
+		}
+	}
+}
