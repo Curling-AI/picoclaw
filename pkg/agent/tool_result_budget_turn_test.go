@@ -257,6 +257,32 @@ func TestOversizedToolResult_IsTrimmedBeforeItEntersTheTurn(t *testing.T) {
 	}
 }
 
+// trimmedOutputTool trims its own output, as exec does.
+type trimmedOutputTool struct{ bigOutputTool }
+
+func (*trimmedOutputTool) Execute(context.Context, map[string]any) *tools.ToolResult {
+	return &tools.ToolResult{ForLLM: "start … end", FullOutput: bigOutput(20_000, 1)}
+}
+
+func TestToolTrimmedResult_EntersTheTurnWithItsFullOutputSaved(t *testing.T) {
+	turn := newWindowedTurn(t, windowedConfig(t), &bigOutputTool{size: 10}, 60_000)
+	turn.agent.Tools.Register(&trimmedOutputTool{})
+	turn.provider.toolRounds = 1
+
+	turn.run(t, "sk_v1_trimmed", "list it all")
+
+	results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_trimmed"))
+	if len(results) != 1 {
+		t.Fatalf("tool results in history = %d, want 1", len(results))
+	}
+	if saved, err := os.ReadFile(
+		savedToolOutputPath(results[0].Content),
+	); err != nil ||
+		string(saved) != bigOutput(20_000, 1) {
+		t.Fatalf("saved %d bytes (%v), want the whole output: %q", len(saved), err, results[0].Content)
+	}
+}
+
 // Prod, 13/10: 258 web_search results of up to 16K characters each, all in one
 // turn. No single result is large, but together they outgrew the window. The
 // retry now stands notes in for the earliest results of the turn, in what it

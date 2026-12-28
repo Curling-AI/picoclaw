@@ -65,6 +65,10 @@ type ToolResult struct {
 	// (seucaranguejo fork)
 	NoOutput bool `json:"-"`
 
+	// FullOutput is the whole output when ForLLM holds only its start and end,
+	// for the agent to save where the model can read it. (seucaranguejo fork)
+	FullOutput string `json:"-"`
+
 	// MCPAccount says what a connector's answer revealed about its account.
 	MCPAccount MCPAccountSignal `json:"-"`
 

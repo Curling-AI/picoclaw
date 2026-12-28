@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -918,11 +919,13 @@ func (t *CronTool) ExecuteJobWithResult(ctx context.Context, execution cron.Exec
 				map[string]any{"job_id": job.ID, "session_key": sessionKey, "channel": channel})
 			return turnresult.Result{Status: turnresult.Completed, Content: "", Silent: true}, nil
 		}
+		// A command the tool refused has only ForLLM.
+		shown := cmp.Or(result.ForUser, result.ForLLM)
 		var output string
 		if result.IsError {
-			output = fmt.Sprintf("Error executing scheduled command: %s", result.ForLLM)
+			output = fmt.Sprintf("Error executing scheduled command: %s", shown)
 		} else {
-			output = fmt.Sprintf("Scheduled command '%s' executed:\n%s", job.Payload.Command, result.ForLLM)
+			output = fmt.Sprintf("Scheduled command '%s' executed:\n%s", job.Payload.Command, shown)
 		}
 
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)

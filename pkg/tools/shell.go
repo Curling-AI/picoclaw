@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/creack/pty"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/isolation"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 var (
@@ -251,10 +253,11 @@ func (t *ExecTool) Description() string {
 		wd = "your workspace"
 	}
 	return fmt.Sprintf(
-		`Execute shell commands. Commands already run in %s by default — do NOT prefix with "cd %s &&"; just use paths relative to it (or absolute). Each call is a new shell that starts there: a cd or an exported variable does not carry over to the next call. A foreground command is killed after a timeout; pass timeout (seconds, up to %d) when it needs longer. To wait for a long job, start it with background=true (returns sessionId) and call poll with wait instead of running sleep. Use pty=true for interactive commands (can combine with background=true). Use poll/read/write/send-keys/kill with sessionId to manage background sessions. Sessions auto-cleanup 30 minutes after process exits; use kill to terminate early. Output buffer limit: 1MB.`,
+		`Execute shell commands. Commands already run in %s by default — do NOT prefix with "cd %s &&"; just use paths relative to it (or absolute). Each call is a new shell that starts there: a cd or an exported variable does not carry over to the next call. A foreground command is killed after a timeout; pass timeout (seconds, up to %d) when it needs longer. To wait for a long job, start it with background=true (returns sessionId) and call poll with wait instead of running sleep. Use pty=true for interactive commands (can combine with background=true). Use poll/read/write/send-keys/kill with sessionId to manage background sessions. Sessions auto-cleanup 30 minutes after process exits; use kill to terminate early. Output buffer limit: 1MB. To read a file, a SKILL.md included, use read_file instead of cat, head or sed: it returns much more per call, while a command's output over %d characters comes back with only its start and end.`,
 		wd,
 		wd,
 		int(maxExecTimeout/time.Second),
+		maxExecOutputChars,
 	)
 }
 
@@ -530,6 +533,28 @@ func exitOneIsAnswer(command string) bool {
 	return true
 }
 
+// maxExecOutputChars is how much of a command's output the conversation and the
+// chat get.
+const maxExecOutputChars = 10000
+
+// execOutputForLLM returns the output as the conversation gets it and, when that
+// is only its start and end, the whole of it, up to the buffer limit of a
+// background session.
+func execOutputForLLM(output string) (shown, full string) {
+	total := utf8.RuneCountInString(output)
+	if total <= maxExecOutputChars {
+		return output, ""
+	}
+	const tail = maxExecOutputChars / 4
+	shown = toolshared.KeepStartAndEnd(output, total, maxExecOutputChars-tail, tail, toolshared.OmittedOutputMarker)
+	if len(output) > maxOutputBufferSize {
+		const half = maxOutputBufferSize / 2
+		output = strings.ToValidUTF8(output[:half], "") + outputTruncateMarker +
+			strings.ToValidUTF8(output[len(output)-half:], "")
+	}
+	return shown, output
+}
+
 func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout time.Duration) *ToolResult {
 	// timeout == 0 means no timeout
 	var cmdCtx context.Context
@@ -607,11 +632,13 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 			if output != "" {
 				msg += "\n\nPartial output before timeout:\n" + output
 			}
+			forLLM, full := execOutputForLLM(msg)
 			return &ToolResult{
-				ForLLM:  msg,
-				ForUser: msg,
-				IsError: true,
-				Err:     fmt.Errorf("command timeout: %w", err),
+				ForLLM:     forLLM,
+				ForUser:    msg,
+				FullOutput: full,
+				IsError:    true,
+				Err:        fmt.Errorf("command timeout: %w", err),
 			}
 		}
 
@@ -639,26 +666,19 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 		output = noCommandOutput
 	}
 
-	maxLen := 10000
-	if len(output) > maxLen {
-		output = output[:maxLen] + fmt.Sprintf("\n... (truncated, %d more chars)", len(output)-maxLen)
-	}
-	// After the cut, so long output keeps it.
-	output += exitNote
-
-	if failed {
-		return &ToolResult{
-			ForLLM:  output,
-			ForUser: output,
-			IsError: true,
-		}
+	forLLM, full := execOutputForLLM(output)
+	if len(output) > maxExecOutputChars {
+		output = output[:maxExecOutputChars] +
+			fmt.Sprintf("\n... (truncated, %d more chars)", len(output)-maxExecOutputChars)
 	}
 
+	// The exit note goes after the cuts, so long output keeps it.
 	return &ToolResult{
-		ForLLM:   output,
-		ForUser:  output,
-		IsError:  false,
-		NoOutput: !printed,
+		ForLLM:     forLLM + exitNote,
+		ForUser:    output + exitNote,
+		FullOutput: full,
+		IsError:    failed,
+		NoOutput:   !failed && !printed,
 	}
 }
 

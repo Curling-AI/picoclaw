@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -226,25 +227,46 @@ func TestShellTool_StderrCapture(t *testing.T) {
 	}
 }
 
-// TestShellTool_OutputTruncation verifies long output is truncated
-func TestShellTool_OutputTruncation(t *testing.T) {
+// A long output reaches the model as its start and end, with the whole of it in
+// FullOutput; the person keeps getting its start.
+func TestShellTool_LongOutput(t *testing.T) {
 	tool, err := NewExecTool("", false)
 	if err != nil {
-		t.Errorf("unable to configure exec tool: %s", err)
+		t.Fatal(err)
 	}
-
-	ctx := context.Background()
-	// Generate long output (>10000 chars)
-	args := map[string]any{
-		"action":  "run",
-		"command": "python3 -c \"print('x' * 20000)\" || echo " + strings.Repeat("x", 20000),
+	run := func(command string) *ToolResult {
+		t.Helper()
+		return tool.Execute(context.Background(), map[string]any{"command": command, "timeout": 1.0})
 	}
-
-	result := tool.Execute(ctx, args)
-
-	// Should have truncation message or be truncated
-	if len(result.ForLLM) > 15000 {
-		t.Errorf("Expected output to be truncated, got length: %d", len(result.ForLLM))
+	for _, c := range []struct{ name, command string }{
+		{"exits", "seq 1 5000"},
+		{"times out", "seq 1 5000; sleep 5"},
+	} {
+		got := run(c.command)
+		if n := utf8.RuneCountInString(got.ForLLM); n > maxExecOutputChars+100 {
+			t.Errorf("%s: %d characters reach the model", c.name, n)
+		}
+		if !strings.Contains(got.ForLLM, "1\n2\n3\n") || !strings.Contains(got.ForLLM, "4999\n5000\n") ||
+			!strings.Contains(got.ForLLM, "characters omitted") {
+			t.Errorf("%s: the model must get the start and the end: %q", c.name, got.ForLLM)
+		}
+		if !strings.Contains(got.FullOutput, "\n2500\n") {
+			t.Errorf("%s: FullOutput lost the middle", c.name)
+		}
+	}
+	if got := run(
+		"seq 1 5000",
+	); !strings.HasPrefix(got.ForUser, "1\n2\n") ||
+		!strings.HasSuffix(got.ForUser, "more chars)") {
+		t.Errorf("the person must get the start, as before: %q", got.ForUser)
+	}
+	if got := run("head -c 10000 /dev/zero | tr '\\0' x"); len(got.ForLLM) != 10000 || got.FullOutput != "" {
+		t.Errorf("an output at the limit must stay whole: %d characters", len(got.ForLLM))
+	}
+	huge := run("head -c 3000000 /dev/zero | tr '\\0' x; echo end")
+	if len(huge.FullOutput) > maxOutputBufferSize+len(outputTruncateMarker) ||
+		!strings.HasSuffix(huge.FullOutput, "xend\n") {
+		t.Errorf("FullOutput holds %d bytes, want the buffer limit with the end kept", len(huge.FullOutput))
 	}
 }
 

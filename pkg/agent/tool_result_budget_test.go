@@ -77,7 +77,7 @@ func TestBoundToolResultForLLM_LeavesResultsWithinTheLimitAlone(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
 	ts := &turnState{workspace: t.TempDir()}
 	content := strings.Repeat("ç", config.DefaultToolMaxResultChars) // more bytes than the limit, as many runes
-	if got := al.boundToolResultForLLM(ts, "exec", content); got != content {
+	if got := al.boundToolResultForLLM(ts, "exec", content, ""); got != content {
 		t.Fatal("a result at the limit was changed")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(ts.workspace, "artifacts", toolOutputDir)); len(entries) != 0 {
@@ -89,7 +89,7 @@ func TestBoundToolResultForLLM_LeavesResultsWithinTheLimitAlone(t *testing.T) {
 // all the same.
 func TestBoundToolResultForLLM_TrimsAResultItCannotSave(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
-	got := al.boundToolResultForLLM(&turnState{}, "exec", bigOutput(500_000, 1))
+	got := al.boundToolResultForLLM(&turnState{}, "exec", bigOutput(500_000, 1), "")
 	if n := utf8.RuneCountInString(got); n > config.DefaultToolMaxResultChars {
 		t.Fatalf("kept %d runes of an output it could not save", n)
 	}
@@ -101,8 +101,8 @@ func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.
 	al := &AgentLoop{cfg: &config.Config{}}
 	ts := &turnState{workspace: t.TempDir()}
 	content := bigOutput(500_000, 1)
-	first := al.boundToolResultForLLM(ts, "browser", content)
-	second := al.boundToolResultForLLM(ts, "browser", content)
+	first := al.boundToolResultForLLM(ts, "browser", content, "")
+	second := al.boundToolResultForLLM(ts, "browser", content, "")
 	if first != second {
 		t.Fatal("the same output was trimmed into different texts")
 	}
@@ -112,6 +112,37 @@ func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.
 	}
 	if path := savedToolOutputPath(first); !ts.savedToolOutputsSnapshot()[path] {
 		t.Fatalf("the turn did not record %q among the outputs it saved", path)
+	}
+}
+
+// A tool that trims its own output keeps the shown part as is, with a notice
+// that names the file holding all of it, secrets filtered.
+func TestBoundToolResultForLLM_SavesTheFullOutputOfATrimmedResult(t *testing.T) {
+	al := &AgentLoop{cfg: &config.Config{}}
+	ts := &turnState{workspace: t.TempDir()}
+	full := bigOutput(20_000, 1)
+	got := al.boundToolResultForLLM(ts, "exec", "start … end", full)
+	if !strings.HasPrefix(got, toolshared.TruncatedResultPrefix+"20000 characters") ||
+		!strings.HasSuffix(got, "start … end") {
+		t.Fatalf("got %q", got)
+	}
+	path := savedToolOutputPath(got)
+	if saved, err := os.ReadFile(path); err != nil || string(saved) != full {
+		t.Fatalf("saved %d bytes at %q (%v), want the whole output", len(saved), path, err)
+	}
+	if !ts.savedToolOutputsSnapshot()[path] {
+		t.Fatalf("the turn did not record %q among the outputs it saved", path)
+	}
+	if got := al.boundToolResultForLLM(
+		&turnState{},
+		"exec",
+		"start … end",
+		full,
+	); !strings.Contains(
+		got,
+		"could not be saved",
+	) {
+		t.Fatalf("got %q, want it to say the output was not saved", got)
 	}
 }
 
