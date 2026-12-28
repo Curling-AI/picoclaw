@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -100,5 +101,41 @@ func TestCronCommandWithoutOutputDeliversNothing(t *testing.T) {
 	result, _ = runCommandJobResult(t, &literal, "printf '(no output)'")
 	if result.Silent || len(literal.mirrored) != 1 {
 		t.Fatalf("result = %+v, mirrored %d, want the literal output delivered", result, len(literal.mirrored))
+	}
+}
+
+// The chat gets the start of a long output, not the start and end the model gets.
+func TestCronCommandLongOutputDeliversItsStart(t *testing.T) {
+	var executor mirroringJobExecutor
+	_, tool := runCommandJobResult(t, &executor, "seq 1 5000")
+	select {
+	case msg := <-tool.msgBus.OutboundChan():
+		if !strings.Contains(msg.Content, "more chars)") || strings.Contains(msg.Content, "5000\n") {
+			t.Fatalf("published %d characters ending %q", len(msg.Content), msg.Content[max(0, len(msg.Content)-60):])
+		}
+	default:
+		t.Fatal("published nothing")
+	}
+}
+
+func TestCronCommandRefusedByTheGuardSaysWhy(t *testing.T) {
+	var executor mirroringJobExecutor
+	tool := newTestCronToolWithExecutorAndConfig(t, &executor, config.DefaultConfig())
+	var job cron.CronJob
+	job.ID = "cmd-job"
+	job.Payload.Command = "echo reboot"
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "123"
+	_, _ = tool.ExecuteJobWithResult(
+		context.Background(),
+		cron.Execution{Progress: nil, RunID: uuid.NewString(), Trigger: cron.Scheduled, Job: &job},
+	)
+	select {
+	case msg := <-tool.msgBus.OutboundChan():
+		if !strings.Contains(msg.Content, "blocked by safety guard") {
+			t.Fatalf("published %q, want the reason", msg.Content)
+		}
+	default:
+		t.Fatal("published nothing")
 	}
 }

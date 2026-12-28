@@ -137,9 +137,13 @@ func TestExecExitStatus(t *testing.T) {
 		context.Background(),
 		map[string]any{"command": "head -c 20000 /dev/zero | tr '\\0' x; exit 3"},
 	)
-	if !strings.Contains(result.ForLLM, "truncated") ||
-		!strings.HasSuffix(result.ForLLM, "[Command exited with code 3]") {
-		t.Errorf("long output must keep the exit code: %s", result.ForLLM[max(0, len(result.ForLLM)-120):])
+	if !strings.Contains(result.ForUser, "truncated") {
+		t.Errorf("the person must get the output cut: %d bytes", len(result.ForUser))
+	}
+	for _, text := range []string{result.ForUser, result.ForLLM} {
+		if !strings.HasSuffix(text, "[Command exited with code 3]") {
+			t.Errorf("long output must keep the exit code: %s", text[max(0, len(text)-120):])
+		}
 	}
 }
 

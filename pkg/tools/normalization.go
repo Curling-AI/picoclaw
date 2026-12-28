@@ -43,14 +43,27 @@ func normalizeToolResult(
 		var refs []string
 		var extractedNotes []string
 
-		result.ForLLM, refs, extractedNotes = extractInlineMediaRefs(
-			result.ForLLM,
+		// Only what the conversation keeps from the start can become an
+		// attachment: the rest was never meant to be seen.
+		head := result.ForLLM
+		if result.LLMLimit > 0 {
+			head = headWithoutSplitDataURL(head, result.LLMLimit)
+		}
+		rest := result.ForLLM[len(head):]
+		headEnd := ""
+		if rest != "" {
+			headEnd = head[len(strings.TrimRightFunc(head, unicode.IsSpace)):]
+		}
+
+		head, refs, extractedNotes = extractInlineMediaRefs(
+			head,
 			toolName,
 			store,
 			channel,
 			chatID,
 			seen,
 		)
+		result.ForLLM = head + headEnd + rest
 		result.Media = append(result.Media, refs...)
 		notes = append(notes, extractedNotes...)
 
@@ -66,7 +79,7 @@ func normalizeToolResult(
 		notes = append(notes, extractedNotes...)
 	}
 
-	result.ForLLM = sanitizeToolLLMContent(result.ForLLM)
+	result.ForLLM = sanitizeToolLLMContent(result.ForLLM, result.LLMLimit)
 
 	if len(result.Media) > 0 && len(notes) > 0 {
 		if strings.TrimSpace(result.ForLLM) == "" {
@@ -82,7 +95,24 @@ func normalizeToolResult(
 	return result
 }
 
-func sanitizeToolLLMContent(text string) string {
+// headWithoutSplitDataURL returns text's first limit bytes, or less when the cut
+// would split a data URL: half an image can still decode, into a broken one.
+func headWithoutSplitDataURL(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for _, loc := range inlineRawDataURLRe.FindAllStringIndex(text, -1) {
+		if loc[0] < limit && limit < loc[1] {
+			return text[:loc[0]]
+		}
+	}
+	return text[:limit]
+}
+
+// sanitizeToolLLMContent takes embedded data out of text. With a limit, the
+// start alone tells whether it is one large payload: a file dumped after a log
+// must not hide the log.
+func sanitizeToolLLMContent(text string, limit int) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return text
@@ -95,6 +125,9 @@ func sanitizeToolLLMContent(text string) string {
 			return inlineMediaOmittedMessage
 		}
 		return cleaned + "\n" + inlineMediaOmittedMessage
+	}
+	if limit > 0 && len(trimmed) > limit {
+		trimmed = trimmed[:limit]
 	}
 	if looksLikeLargeBase64Payload(trimmed) {
 		return largeBase64OmittedMessage

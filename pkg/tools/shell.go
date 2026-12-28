@@ -251,10 +251,11 @@ func (t *ExecTool) Description() string {
 		wd = "your workspace"
 	}
 	return fmt.Sprintf(
-		`Execute shell commands. Commands already run in %s by default — do NOT prefix with "cd %s &&"; just use paths relative to it (or absolute). Each call is a new shell that starts there: a cd or an exported variable does not carry over to the next call. A foreground command is killed after a timeout; pass timeout (seconds, up to %d) when it needs longer. To wait for a long job, start it with background=true (returns sessionId) and call poll with wait instead of running sleep. Use pty=true for interactive commands (can combine with background=true). Use poll/read/write/send-keys/kill with sessionId to manage background sessions. Sessions auto-cleanup 30 minutes after process exits; use kill to terminate early. Output buffer limit: 1MB.`,
+		`Execute shell commands. Commands already run in %s by default — do NOT prefix with "cd %s &&"; just use paths relative to it (or absolute). Each call is a new shell that starts there: a cd or an exported variable does not carry over to the next call. A foreground command is killed after a timeout; pass timeout (seconds, up to %d) when it needs longer. To wait for a long job, start it with background=true (returns sessionId) and call poll with wait instead of running sleep. Use pty=true for interactive commands (can combine with background=true). Use poll/read/write/send-keys/kill with sessionId to manage background sessions. Sessions auto-cleanup 30 minutes after process exits; use kill to terminate early. Output buffer limit: 1MB. To read a file, a SKILL.md included, use read_file instead of cat, head or sed: it returns much more per call. A foreground command's output over %d characters comes back with only its start and end, and the path of a file with all of it.`,
 		wd,
 		wd,
 		int(maxExecTimeout/time.Second),
+		maxExecOutputChars,
 	)
 }
 
@@ -530,6 +531,10 @@ func exitOneIsAnswer(command string) bool {
 	return true
 }
 
+// maxExecOutputChars is how much of a foreground command's output the
+// conversation keeps, and how much of a finished one's the person gets.
+const maxExecOutputChars = 10000
+
 func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout time.Duration) *ToolResult {
 	// timeout == 0 means no timeout
 	var cmdCtx context.Context
@@ -608,10 +613,11 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 				msg += "\n\nPartial output before timeout:\n" + output
 			}
 			return &ToolResult{
-				ForLLM:  msg,
-				ForUser: msg,
-				IsError: true,
-				Err:     fmt.Errorf("command timeout: %w", err),
+				ForLLM:   msg,
+				ForUser:  msg,
+				LLMLimit: maxExecOutputChars,
+				IsError:  true,
+				Err:      fmt.Errorf("command timeout: %w", err),
 			}
 		}
 
@@ -639,26 +645,18 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 		output = noCommandOutput
 	}
 
-	maxLen := 10000
-	if len(output) > maxLen {
-		output = output[:maxLen] + fmt.Sprintf("\n... (truncated, %d more chars)", len(output)-maxLen)
-	}
-	// After the cut, so long output keeps it.
-	output += exitNote
-
-	if failed {
-		return &ToolResult{
-			ForLLM:  output,
-			ForUser: output,
-			IsError: true,
-		}
+	forUser := headWithoutSplitDataURL(output, maxExecOutputChars)
+	if len(forUser) < len(output) {
+		forUser += fmt.Sprintf("\n... (truncated, %d more chars)", len(output)-len(forUser))
 	}
 
+	// The exit note goes after the cut, so long output keeps it.
 	return &ToolResult{
-		ForLLM:   output,
-		ForUser:  output,
-		IsError:  false,
-		NoOutput: !printed,
+		ForLLM:   output + exitNote,
+		ForUser:  forUser + exitNote,
+		LLMLimit: maxExecOutputChars,
+		IsError:  failed,
+		NoOutput: !failed && !printed,
 	}
 }
 

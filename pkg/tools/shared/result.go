@@ -65,6 +65,11 @@ type ToolResult struct {
 	// (seucaranguejo fork)
 	NoOutput bool `json:"-"`
 
+	// LLMLimit, when set, is how many characters of ForLLM the conversation
+	// keeps, below the general limit; ForLLM holds the whole text until then,
+	// so secrets and hooks are dealt with first. (seucaranguejo fork)
+	LLMLimit int `json:"llm_limit,omitempty"`
+
 	// MCPAccount says what a connector's answer revealed about its account.
 	MCPAccount MCPAccountSignal `json:"-"`
 

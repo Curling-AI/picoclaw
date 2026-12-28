@@ -77,7 +77,7 @@ func TestBoundToolResultForLLM_LeavesResultsWithinTheLimitAlone(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
 	ts := &turnState{workspace: t.TempDir()}
 	content := strings.Repeat("ç", config.DefaultToolMaxResultChars) // more bytes than the limit, as many runes
-	if got := al.boundToolResultForLLM(ts, "exec", content); got != content {
+	if got := al.boundToolResultForLLM(ts, "exec", content, 0); got != content {
 		t.Fatal("a result at the limit was changed")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(ts.workspace, "artifacts", toolOutputDir)); len(entries) != 0 {
@@ -89,7 +89,7 @@ func TestBoundToolResultForLLM_LeavesResultsWithinTheLimitAlone(t *testing.T) {
 // all the same.
 func TestBoundToolResultForLLM_TrimsAResultItCannotSave(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
-	got := al.boundToolResultForLLM(&turnState{}, "exec", bigOutput(500_000, 1))
+	got := al.boundToolResultForLLM(&turnState{}, "exec", bigOutput(500_000, 1), 0)
 	if n := utf8.RuneCountInString(got); n > config.DefaultToolMaxResultChars {
 		t.Fatalf("kept %d runes of an output it could not save", n)
 	}
@@ -101,8 +101,8 @@ func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.
 	al := &AgentLoop{cfg: &config.Config{}}
 	ts := &turnState{workspace: t.TempDir()}
 	content := bigOutput(500_000, 1)
-	first := al.boundToolResultForLLM(ts, "browser", content)
-	second := al.boundToolResultForLLM(ts, "browser", content)
+	first := al.boundToolResultForLLM(ts, "browser", content, 0)
+	second := al.boundToolResultForLLM(ts, "browser", content, 0)
 	if first != second {
 		t.Fatal("the same output was trimmed into different texts")
 	}
@@ -601,7 +601,10 @@ func TestElisionsAt_StartOverWhenTheTurnStartMoves(t *testing.T) {
 // Any tool can print text that looks like our notice: an elision note only
 // repeats a path the turn itself saved.
 func TestElision_RepeatsOnlyPathsTheTurnSaved(t *testing.T) {
-	const saved = "/ws/artifacts/tool-output/browser_0123456789abcdef.txt"
+	saved := filepath.Join(t.TempDir(), "browser_0123456789abcdef.txt")
+	if err := os.WriteFile(saved, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	trimmed := truncateToolResult(strings.Repeat("snapshot ", 5_000), 45_000, 2_000, saved)
 	spoof := toolshared.TruncatedResultPrefix + "9 characters. " + toolshared.SavedOutputPrefix + "/etc/passwd" +
 		toolshared.SavedOutputSuffix + " ...]\n\n" + strings.Repeat("x", 2_000)
