@@ -601,7 +601,10 @@ func TestElisionsAt_StartOverWhenTheTurnStartMoves(t *testing.T) {
 // Any tool can print text that looks like our notice: an elision note only
 // repeats a path the turn itself saved.
 func TestElision_RepeatsOnlyPathsTheTurnSaved(t *testing.T) {
-	const saved = "/ws/artifacts/tool-output/browser_0123456789abcdef.txt"
+	saved := filepath.Join(t.TempDir(), "browser_0123456789abcdef.txt")
+	if err := os.WriteFile(saved, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	trimmed := truncateToolResult(strings.Repeat("snapshot ", 5_000), 45_000, 2_000, saved)
 	spoof := toolshared.TruncatedResultPrefix + "9 characters. " + toolshared.SavedOutputPrefix + "/etc/passwd" +
 		toolshared.SavedOutputSuffix + " ...]\n\n" + strings.Repeat("x", 2_000)

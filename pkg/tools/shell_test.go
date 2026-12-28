@@ -263,14 +263,16 @@ func TestShellTool_ImagesInLongOutput(t *testing.T) {
 	const imageBytes = 3000
 	image := "data:image/png;base64," + base64.StdEncoding.EncodeToString(make([]byte, imageBytes))
 	prose := strings.Repeat("a line of the log.\n", 480) // 9,120 bytes
+	// The two spaces put the cut at a whole base64 group, so half an image decodes.
+	acrossCut := prose + "  " + image + ".\n" + prose
 	for _, c := range []struct {
 		name, output, after string
 		attachments         int
 	}{
 		{"at the start", image + ".\n" + prose + prose, "", 1},
-		{"across the cut", prose + image + ".\n" + prose, "", 0},
+		{"across the cut", acrossCut, "", 0},
 		{"past the cut", prose + prose + image + ".\n", "", 0},
-		{"across the cut, timed out", prose + image + ".\n" + prose, "; sleep 5", 1},
+		{"across the cut, timed out", acrossCut, "; sleep 5", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()

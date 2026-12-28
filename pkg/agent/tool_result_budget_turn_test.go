@@ -284,18 +284,19 @@ func (h *jsonAfterHook) AfterTool(
 	_ context.Context,
 	result *ToolResultHookResponse,
 ) (*ToolResultHookResponse, HookDecision, error) {
-	data, err := json.Marshal(result)
+	data, err := json.Marshal(result.Result)
 	if err != nil {
 		return nil, HookDecision{}, err
 	}
-	var next ToolResultHookResponse
-	if err := json.Unmarshal(data, &next); err != nil {
+	next := result.Clone()
+	next.Result = &tools.ToolResult{}
+	if err := json.Unmarshal(data, next.Result); err != nil {
 		return nil, HookDecision{}, err
 	}
 	if h.replacement != "" {
 		next.Result.ForLLM = h.replacement
 	}
-	return &next, HookDecision{Action: HookActionModify}, nil
+	return next, HookDecision{Action: HookActionModify}, nil
 }
 
 // The trim comes after the secret filter and the hooks: a key across the cut
