@@ -116,7 +116,7 @@ func TestBoundToolResultForLLM_SameOutputReadsTheSameAndIsStoredOnce(t *testing.
 }
 
 // A tool that trims its own output keeps the shown part as is, with a notice
-// that names the file holding all of it, secrets filtered.
+// that names the file holding all of it.
 func TestBoundToolResultForLLM_SavesTheFullOutputOfATrimmedResult(t *testing.T) {
 	al := &AgentLoop{cfg: &config.Config{}}
 	ts := &turnState{workspace: t.TempDir()}
@@ -143,6 +143,19 @@ func TestBoundToolResultForLLM_SavesTheFullOutputOfATrimmedResult(t *testing.T) 
 		"could not be saved",
 	) {
 		t.Fatalf("got %q, want it to say the output was not saved", got)
+	}
+}
+
+func TestBoundToolResultForLLM_FiltersSecretsOutOfTheSavedOutput(t *testing.T) {
+	cfg := &config.Config{ModelList: config.SecureModelList{
+		{ModelName: "m", Model: "openai/m", APIKeys: config.SecureStrings{config.NewSecureString("sk-secret-key")}},
+	}}
+	cfg.Tools.FilterSensitiveData = true
+	al := &AgentLoop{cfg: cfg}
+	got := al.boundToolResultForLLM(&turnState{workspace: t.TempDir()}, "exec", "start … end", "key: sk-secret-key")
+	saved, err := os.ReadFile(savedToolOutputPath(got))
+	if err != nil || len(saved) == 0 || strings.Contains(string(saved), "sk-secret-key") {
+		t.Fatalf("saved %q (%v), want the output without the key", saved, err)
 	}
 }
 
