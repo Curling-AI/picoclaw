@@ -542,7 +542,7 @@ func (r *ToolRegistry) executeWithContext(
 			map[string]any{
 				"tool":     name,
 				"duration": duration.Milliseconds(),
-				"error":    result.ForLLM,
+				"error":    toolshared.TrimToLimit(result.ForLLM, result.LLMLimit),
 			})
 	} else if result.Async {
 		logger.InfoCF("tool", "Tool started (async)",

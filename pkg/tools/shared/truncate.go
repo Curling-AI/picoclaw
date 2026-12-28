@@ -46,6 +46,15 @@ func KeepStartAndEnd(content string, total, head, tail int, marker func(omitted 
 	return start + marker(total-head-tail) + end
 }
 
+// TrimToLimit returns content's start and end, about limit runes in all, for a
+// reader with no notice of where the rest went. No limit (0) keeps all of it.
+func TrimToLimit(content string, limit int) string {
+	if limit <= 0 {
+		return content
+	}
+	return KeepStartAndEnd(content, utf8.RuneCountInString(content), limit-limit/4, limit/4, OmittedOutputMarker)
+}
+
 // HeadAndTail returns the first head and the last tail runes of content,
 // which must hold more than head+tail runes.
 func HeadAndTail(content string, head, tail int) (string, string) {

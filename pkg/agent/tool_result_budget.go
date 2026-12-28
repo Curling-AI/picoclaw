@@ -96,13 +96,12 @@ const (
 
 // boundToolResultForLLM returns content as the turn should keep it: unchanged
 // up to the configured limit, otherwise trimmed and pointing at the saved
-// full output. fullOutput is the whole output when the tool already trimmed
-// content itself, or "".
-func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content, fullOutput string) string {
-	if fullOutput != "" {
-		content = al.withSavedFullOutput(ts, toolName, content, fullOutput)
-	}
+// full output. resultLimit is the result's own, lower limit, or 0.
+func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content string, resultLimit int) string {
 	limit := al.cfg.Tools.GetMaxResultChars()
+	if resultLimit > 0 {
+		limit = min(limit, resultLimit)
+	}
 	over, ok := toolOutputs.saveOversized(ts, toolName, content, limit)
 	if !ok {
 		return content
@@ -111,25 +110,12 @@ func (al *AgentLoop) boundToolResultForLLM(ts *turnState, toolName, content, ful
 	if over.err == nil {
 		ts.recordSavedToolOutput(over.path)
 	}
-	logger.WarnCF("agent", "Tool result over the limit; trimmed before entering the turn", over.fields)
-	return truncateToolResult(content, over.total, limit, over.path)
-}
-
-// withSavedFullOutput saves fullOutput and opens content, its start and end,
-// with a notice of where it went.
-func (al *AgentLoop) withSavedFullOutput(ts *turnState, toolName, content, fullOutput string) string {
-	fullOutput = al.cfg.FilterSensitiveData(fullOutput)
-	path, err := toolOutputs.save(ts.workspace, toolName, fullOutput)
-	if err != nil {
-		logger.WarnCF("agent", "Could not save the full output of a tool", map[string]any{
-			"tool":        toolName,
-			"session_key": ts.sessionKey,
-			"error":       err.Error(),
-		})
-	} else {
-		ts.recordSavedToolOutput(path)
+	log := logger.WarnCF
+	if resultLimit > 0 && over.err == nil {
+		log = logger.InfoCF // routine for a tool with its own limit
 	}
-	return toolshared.TruncatedResultNotice(utf8.RuneCountInString(fullOutput), path) + content
+	log("agent", "Tool result over the limit; trimmed before entering the turn", over.fields)
+	return truncateToolResult(content, over.total, limit, over.path)
 }
 
 // oversized is content past its limit, saved in full for its trimmed form to
@@ -460,6 +446,10 @@ func (t activeTurn) savedOutput(content string) string {
 // for. One that opens with the notice is already a trimmed text.
 func (t activeTurn) saveElided(content string, chars int) string {
 	if path := t.savedOutput(content); path != "" {
+		// Later outputs may have pruned it since.
+		if _, err := os.Stat(path); err != nil {
+			return ""
+		}
 		return path
 	}
 	if t.save == nil || chars < minSavedElisionChars || strings.HasPrefix(content, toolshared.TruncatedResultPrefix) {

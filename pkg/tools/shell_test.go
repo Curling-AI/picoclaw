@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,11 +11,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/media"
 )
 
 // TestShellTool_Success verifies successful command execution
@@ -227,46 +228,97 @@ func TestShellTool_StderrCapture(t *testing.T) {
 	}
 }
 
-// A long output reaches the model as its start and end, with the whole of it in
-// FullOutput; the person keeps getting its start.
+// The model's text keeps the whole output, for the agent to trim; the person
+// gets its start, or all of it when the command timed out.
 func TestShellTool_LongOutput(t *testing.T) {
 	tool, err := NewExecTool("", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(command string) *ToolResult {
-		t.Helper()
-		return tool.Execute(context.Background(), map[string]any{"command": command, "timeout": 1.0})
+	var lines strings.Builder
+	for i := 1; i <= 5000; i++ {
+		lines.WriteString(strconv.Itoa(i) + "\n")
 	}
-	for _, c := range []struct{ name, command string }{
-		{"exits", "seq 1 5000"},
-		{"times out", "seq 1 5000; sleep 5"},
+	for _, c := range []struct {
+		name, command string
+		wholeForUser  bool
+	}{
+		{"exits", "seq 1 5000", false},
+		{"times out", "seq 1 5000; sleep 5", true},
 	} {
-		got := run(c.command)
-		if n := utf8.RuneCountInString(got.ForLLM); n > maxExecOutputChars+100 {
-			t.Errorf("%s: %d characters reach the model", c.name, n)
+		got := tool.Execute(context.Background(), map[string]any{"command": c.command, "timeout": 1.0})
+		if !strings.HasSuffix(got.ForLLM, lines.String()) || got.LLMLimit != maxExecOutputChars {
+			t.Errorf("%s: ForLLM has %d bytes and limit %d, want all, limited", c.name, len(got.ForLLM), got.LLMLimit)
 		}
-		if !strings.Contains(got.ForLLM, "1\n2\n3\n") || !strings.Contains(got.ForLLM, "4999\n5000\n") ||
-			!strings.Contains(got.ForLLM, "characters omitted") {
-			t.Errorf("%s: the model must get the start and the end: %q", c.name, got.ForLLM)
-		}
-		if !strings.Contains(got.FullOutput, "\n2500\n") {
-			t.Errorf("%s: FullOutput lost the middle", c.name)
+		if whole := strings.HasSuffix(got.ForUser, lines.String()); whole != c.wholeForUser ||
+			!whole && !strings.HasSuffix(got.ForUser, "more chars)") {
+			t.Errorf("%s: the person got %d bytes, whole = %v", c.name, len(got.ForUser), whole)
 		}
 	}
-	if got := run(
-		"seq 1 5000",
-	); !strings.HasPrefix(got.ForUser, "1\n2\n") ||
-		!strings.HasSuffix(got.ForUser, "more chars)") {
-		t.Errorf("the person must get the start, as before: %q", got.ForUser)
+}
+
+// An image embedded in a long output becomes an attachment only when all of it
+// is in what the person gets: never half of it, never twice.
+func TestShellTool_ImagesInLongOutput(t *testing.T) {
+	const imageBytes = 3000
+	image := "data:image/png;base64," + base64.StdEncoding.EncodeToString(make([]byte, imageBytes))
+	prose := strings.Repeat("a line of the log.\n", 480) // 9,120 bytes
+	for _, c := range []struct {
+		name, output, after string
+		attachments         int
+	}{
+		{"at the start", image + ".\n" + prose + prose, "", 1},
+		{"across the cut", prose + image + ".\n" + prose, "", 0},
+		{"past the cut", prose + prose + image + ".\n", "", 0},
+		{"across the cut, timed out", prose + image + ".\n" + prose, "; sleep 5", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "out.txt"), []byte(c.output), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tool, err := NewExecTool(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := media.NewFileMediaStore()
+			r := NewToolRegistry()
+			r.SetMediaStore(store)
+			r.Register(tool)
+			got := r.ExecuteWithContext(context.Background(), "exec",
+				map[string]any{"command": "cat out.txt" + c.after, "timeout": 1.0}, "telegram", "chat-42", nil)
+			if len(got.Media) != c.attachments {
+				t.Fatalf("%d attachments, want %d", len(got.Media), c.attachments)
+			}
+			for _, ref := range got.Media {
+				path, err := store.Resolve(ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info, err := os.Stat(path); err != nil || info.Size() != imageBytes {
+					t.Errorf("the attachment is broken: %v (%v)", info, err)
+				}
+			}
+			if strings.Contains(got.ForLLM, "base64,") || strings.Contains(got.ForUser, "base64,") {
+				t.Error("the image is still in the text")
+			}
+			if n := strings.Count(got.ForLLM, "a line of the log.\n"); n < 959 {
+				t.Errorf("%d lines of the log left, want them all", n)
+			}
+		})
 	}
-	if got := run("head -c 10000 /dev/zero | tr '\\0' x"); len(got.ForLLM) != 10000 || got.FullOutput != "" {
-		t.Errorf("an output at the limit must stay whole: %d characters", len(got.ForLLM))
+}
+
+func TestSanitizeToolLLMContent_AFileDumpedAfterALogKeepsTheLog(t *testing.T) {
+	text := strings.Repeat("a line of the log.\n", 200) + strings.Repeat("QUJD", 200_000)
+	if got := sanitizeToolLLMContent(text, maxExecOutputChars); got != text {
+		t.Errorf("got %.100q, want the text kept", got)
 	}
-	huge := run("head -c 3000000 /dev/zero | tr '\\0' x; echo end")
-	if len(huge.FullOutput) > maxOutputBufferSize+len(outputTruncateMarker) ||
-		!strings.HasSuffix(huge.FullOutput, "xend\n") {
-		t.Errorf("FullOutput holds %d bytes, want the buffer limit with the end kept", len(huge.FullOutput))
+	if got := sanitizeToolLLMContent(
+		strings.Repeat("QUJD", 5000),
+		maxExecOutputChars,
+	); got != largeBase64OmittedMessage {
+		t.Errorf("got %.100q, want the payload left out", got)
 	}
 }
 

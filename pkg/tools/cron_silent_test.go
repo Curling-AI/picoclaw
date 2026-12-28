@@ -117,3 +117,25 @@ func TestCronCommandLongOutputDeliversItsStart(t *testing.T) {
 		t.Fatal("published nothing")
 	}
 }
+
+func TestCronCommandRefusedByTheGuardSaysWhy(t *testing.T) {
+	var executor mirroringJobExecutor
+	tool := newTestCronToolWithExecutorAndConfig(t, &executor, config.DefaultConfig())
+	var job cron.CronJob
+	job.ID = "cmd-job"
+	job.Payload.Command = "echo reboot"
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "123"
+	_, _ = tool.ExecuteJobWithResult(
+		context.Background(),
+		cron.Execution{Progress: nil, RunID: uuid.NewString(), Trigger: cron.Scheduled, Job: &job},
+	)
+	select {
+	case msg := <-tool.msgBus.OutboundChan():
+		if !strings.Contains(msg.Content, "blocked by safety guard") {
+			t.Fatalf("published %q, want the reason", msg.Content)
+		}
+	default:
+		t.Fatal("published nothing")
+	}
+}

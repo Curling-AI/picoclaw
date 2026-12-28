@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -257,29 +259,92 @@ func TestOversizedToolResult_IsTrimmedBeforeItEntersTheTurn(t *testing.T) {
 	}
 }
 
-// trimmedOutputTool trims its own output, as exec does.
-type trimmedOutputTool struct{ bigOutputTool }
-
-func (*trimmedOutputTool) Execute(context.Context, map[string]any) *tools.ToolResult {
-	return &tools.ToolResult{ForLLM: "start … end", FullOutput: bigOutput(20_000, 1)}
+// limitedOutputTool returns text whole, with a limit of its own, as exec does.
+type limitedOutputTool struct {
+	bigOutputTool
+	text string
 }
 
-func TestToolTrimmedResult_EntersTheTurnWithItsFullOutputSaved(t *testing.T) {
-	turn := newWindowedTurn(t, windowedConfig(t), &bigOutputTool{size: 10}, 60_000)
-	turn.agent.Tools.Register(&trimmedOutputTool{})
-	turn.provider.toolRounds = 1
+func (l *limitedOutputTool) Execute(context.Context, map[string]any) *tools.ToolResult {
+	return &tools.ToolResult{ForLLM: l.text, LLMLimit: 10_000}
+}
 
-	turn.run(t, "sk_v1_trimmed", "list it all")
+// jsonAfterHook hands the result back through JSON, as a process hook does,
+// with its text replaced when replacement is set.
+type jsonAfterHook struct{ replacement string }
 
-	results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_trimmed"))
-	if len(results) != 1 {
-		t.Fatalf("tool results in history = %d, want 1", len(results))
+func (*jsonAfterHook) BeforeTool(
+	_ context.Context,
+	call *ToolCallHookRequest,
+) (*ToolCallHookRequest, HookDecision, error) {
+	return call, HookDecision{Action: HookActionContinue}, nil
+}
+
+func (h *jsonAfterHook) AfterTool(
+	_ context.Context,
+	result *ToolResultHookResponse,
+) (*ToolResultHookResponse, HookDecision, error) {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return nil, HookDecision{}, err
 	}
-	if saved, err := os.ReadFile(
-		savedToolOutputPath(results[0].Content),
-	); err != nil ||
-		string(saved) != bigOutput(20_000, 1) {
-		t.Fatalf("saved %d bytes (%v), want the whole output: %q", len(saved), err, results[0].Content)
+	var next ToolResultHookResponse
+	if err := json.Unmarshal(data, &next); err != nil {
+		return nil, HookDecision{}, err
+	}
+	if h.replacement != "" {
+		next.Result.ForLLM = h.replacement
+	}
+	return &next, HookDecision{Action: HookActionModify}, nil
+}
+
+// The trim comes after the secret filter and the hooks: a key across the cut
+// must not leave a half the filter no longer knows, and what a hook replaced
+// must not be saved.
+func TestLimitedToolResult_IsTrimmedAfterTheFilterAndTheHooks(t *testing.T) {
+	const key = "sk-straddle-0123456789-abcdefghijklmnop"
+	output := strings.Repeat("a line. "+key+"\n", 2000)
+	for _, c := range []struct{ name, replacement string }{{"kept", ""}, {"replaced", "blocked by policy"}} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := windowedConfig(t)
+			cfg.Tools.FilterSensitiveData = true
+			cfg.Tools.Skills.Github.Token = *config.NewSecureString(key)
+			turn := newWindowedTurn(t, cfg, &bigOutputTool{size: 10}, 60_000)
+			turn.agent.Tools.Register(&limitedOutputTool{text: output})
+			if err := turn.al.MountHook(
+				NamedHook("json-after", &jsonAfterHook{replacement: c.replacement}),
+			); err != nil {
+				t.Fatalf("MountHook: %v", err)
+			}
+			turn.provider.toolRounds = 1
+
+			turn.run(t, "sk_v1_limited", "list it all")
+
+			results := toolMessages(turn.agent.Sessions.GetHistory("sk_v1_limited"))
+			if len(results) != 1 {
+				t.Fatalf("tool results in history = %d, want 1", len(results))
+			}
+			got := results[0].Content
+			if c.replacement != "" {
+				files, _ := os.ReadDir(filepath.Join(cfg.Agents.Defaults.Workspace, "artifacts", toolOutputDir))
+				if got != c.replacement || len(files) != 0 {
+					t.Fatalf("got %.200q and %d saved files, want only the hook's text", got, len(files))
+				}
+				return
+			}
+			if n := utf8.RuneCountInString(got); n > 10_000 {
+				t.Fatalf("%d characters entered the turn, want the tool's own limit", n)
+			}
+			saved, err := os.ReadFile(savedToolOutputPath(got))
+			if err != nil || strings.Count(string(saved), "a line.") != 2000 {
+				t.Fatalf("saved %d bytes (%v), want every line", len(saved), err)
+			}
+			for _, text := range []string{got, string(saved)} {
+				if strings.Contains(text, "sk-str") || strings.Contains(text, "lmnop") {
+					t.Fatal("part of the key got through")
+				}
+			}
+		})
 	}
 }
 
@@ -712,6 +777,18 @@ func TestSaveElided_OnlyWhatTheModelNeedsToReadBack(t *testing.T) {
 	}
 	if path := turn.saveElided(small+"a", minSavedElisionChars); path != "/ws/new.txt" {
 		t.Errorf("result at the limit: path = %q, want it saved", path)
+	}
+	file := filepath.Join(t.TempDir(), "exec_1.txt")
+	pointing := toolshared.TruncatedResultNotice(500_000, file) + "start"
+	turn.savedOutputs = map[string]bool{file: true}
+	if path := turn.saveElided(pointing, 500_000); path != "" {
+		t.Errorf("path = %q for a pruned file, want none", path)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path := turn.saveElided(pointing, 500_000); path != file {
+		t.Errorf("path = %q, want %q", path, file)
 	}
 	if path := saveElidedResult(&turnState{workspace: t.TempDir()}, small); path != "" {
 		t.Errorf("saved at %q for a turn that cannot read files", path)

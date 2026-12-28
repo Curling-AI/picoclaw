@@ -71,16 +71,18 @@ func TestToolRegistry_ExecuteWithContext_LogsMaskedArgsAndError(t *testing.T) {
 type scriptedToolCallProvider struct {
 	calls    int
 	toolCall providers.ToolCall
+	last     []providers.Message
 }
 
 func (p *scriptedToolCallProvider) Chat(
 	_ context.Context,
-	_ []providers.Message,
+	messages []providers.Message,
 	_ []providers.ToolDefinition,
 	_ string,
 	_ map[string]any,
 ) (*providers.LLMResponse, error) {
 	p.calls++
+	p.last = messages
 	if p.calls == 1 {
 		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{p.toolCall}}, nil
 	}
@@ -114,4 +116,29 @@ func TestRunToolLoop_LogsMaskedToolCall(t *testing.T) {
 		t.Fatalf("log is missing the tool call line:\n%s", logs)
 	}
 	assertLogHasNoSecrets(t, logs, "hunter4")
+}
+
+// A result with its own limit is trimmed in the messages and in the log alike.
+func TestRunToolLoop_TrimsAResultWithItsOwnLimit(t *testing.T) {
+	readLog := captureLog(t)
+	registry := NewToolRegistry()
+	registry.Register(&mockRegistryTool{
+		name: "limited", desc: "fails at length", params: map[string]any{},
+		result: &ToolResult{
+			ForLLM:  "START" + strings.Repeat("a b ", 5000) + "MIDDLE" + strings.Repeat("a b ", 5000) + "END",
+			IsError: true, LLMLimit: 1000,
+		},
+	})
+	provider := &scriptedToolCallProvider{toolCall: providers.ToolCall{ID: "call-1", Name: "limited"}}
+	if _, err := RunToolLoop(context.Background(), ToolLoopConfig{
+		Provider: provider, Model: "test-model", Tools: registry, MaxIterations: 3,
+	}, []providers.Message{{Role: "user", Content: "run it"}}, "", ""); err != nil {
+		t.Fatalf("RunToolLoop() error = %v", err)
+	}
+	for name, text := range map[string]string{"message": provider.last[len(provider.last)-1].Content, "log": readLog()} {
+		if len(text) > 3000 || !strings.Contains(text, "START") || !strings.Contains(text, "END") ||
+			strings.Contains(text, "MIDDLE") {
+			t.Errorf("%s: %d bytes, want the start and the end only", name, len(text))
+		}
+	}
 }
