@@ -304,7 +304,7 @@ func TestShellTool_ImagesInLongOutput(t *testing.T) {
 			if strings.Contains(got.ForLLM, "base64,") || strings.Contains(got.ForUser, "base64,") {
 				t.Error("the image is still in the text")
 			}
-			if n := strings.Count(got.ForLLM, "a line of the log.\n"); n < 959 {
+			if n := strings.Count(got.ForLLM, "a line of the log.\n"); n != 960 {
 				t.Errorf("%d lines of the log left, want them all", n)
 			}
 		})
